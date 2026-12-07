@@ -6,41 +6,58 @@ import (
 )
 
 type AWSConfig struct {
-	ServiceName     string             `json:"service_name"`
-	EndpointURL     string             `json:"endpoint_url"`
-	Region          string             `json:"region"`
-	AccessKeyID     string             `json:"access_key_id,omitempty"`
-	SecretAccessKey string             `json:"secret_access_key,omitempty"`
-	AccessKeyIDEnc     string          `json:"access_key_id_enc,omitempty"`
-	SecretAccessKeyEnc string          `json:"secret_access_key_enc,omitempty"`
-	UseMock         bool               `json:"use_mock"`
-	LeftPanelRatio  float64            `json:"left_panel_ratio"`
-	PanelRatios     map[string]float64 `json:"panel_ratios,omitempty"`
-	EnabledServices []string           `json:"enabled_services,omitempty"`
-	SnapshotPath    string             `json:"snapshot_path,omitempty"`
-	Theme           string             `json:"theme,omitempty"`
+	ServiceName        string             `json:"service_name"`
+	EndpointURL        string             `json:"endpoint_url"`
+	Region             string             `json:"region"`
+	AWSProfile         string             `json:"aws_profile,omitempty"`
+	AccessKeyID        string             `json:"access_key_id,omitempty"`
+	SecretAccessKey    string             `json:"secret_access_key,omitempty"`
+	SessionToken       string             `json:"session_token,omitempty"`
+	AccessKeyIDEnc     string             `json:"access_key_id_enc,omitempty"`
+	SecretAccessKeyEnc string             `json:"secret_access_key_enc,omitempty"`
+	SessionTokenEnc    string             `json:"session_token_enc,omitempty"`
+	UseMock            bool               `json:"use_mock"`
+	LeftPanelRatio     float64            `json:"left_panel_ratio"`
+	PanelRatios        map[string]float64 `json:"panel_ratios,omitempty"`
+	EnabledServices    []string           `json:"enabled_services,omitempty"`
+	SnapshotPath       string             `json:"snapshot_path,omitempty"`
+	Theme              string             `json:"theme,omitempty"`
 
 	Profiles      map[string]*AWSConfig `json:"profiles,omitempty"`
 	ActiveProfile string                `json:"active_profile,omitempty"`
 }
 
+// PathProvider is optionally implemented by file-backed stores to report where
+// configuration or subscription files are persisted on disk.
+type PathProvider interface {
+	Path() string
+}
+
 const (
-	ServiceS3      = "s3"
-	ServiceSQS     = "sqs"
-	ServiceSNS     = "sns"
-	ServiceSecrets = "secrets"
+	ServiceS3          = "s3"
+	ServiceSQS         = "sqs"
+	ServiceSNS         = "sns"
+	ServiceSecrets     = "secrets"
+	ServiceCloudWatch  = "cloudwatch"
+	ServiceEventBridge = "eventbridge"
 )
 
 func DefaultEnabledServices() []string {
 	return []string{ServiceS3, ServiceSQS, ServiceSNS, ServiceSecrets}
 }
 
+func AllServices() []string {
+	return []string{ServiceS3, ServiceSQS, ServiceSNS, ServiceSecrets, ServiceCloudWatch, ServiceEventBridge}
+}
+
 func NormalizeEnabledServices(values []string) []string {
 	allowed := map[string]struct{}{
-		ServiceS3:      {},
-		ServiceSQS:     {},
-		ServiceSNS:     {},
-		ServiceSecrets: {},
+		ServiceS3:          {},
+		ServiceSQS:         {},
+		ServiceSNS:         {},
+		ServiceSecrets:     {},
+		ServiceCloudWatch:  {},
+		ServiceEventBridge: {},
 	}
 
 	ordered := make([]string, 0, len(allowed))

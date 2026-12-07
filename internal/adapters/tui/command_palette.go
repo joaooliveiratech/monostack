@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -16,22 +17,55 @@ type CommandPaletteItem struct {
 }
 
 const (
-	cpCategoryNav      = "Navigation"
-	cpCategoryGlobal   = "Global"
-	cpCategoryS3       = "S3 Explorer"
-	cpCategorySQS      = "SQS Queues"
-	cpCategorySNS      = "SNS Topics"
-	cpCategorySecrets  = "Secrets"
-	cpCategorySettings = "Settings"
+	cpCategoryNav         = "Navigation"
+	cpCategoryGlobal      = "Global"
+	cpCategoryS3          = "S3 Explorer"
+	cpCategorySQS         = "SQS Queues"
+	cpCategorySNS         = "SNS Topics"
+	cpCategorySecrets     = "Secrets"
+	cpCategoryCloudWatch  = "CloudWatch Logs"
+	cpCategoryEventBridge = "EventBridge"
+	cpCategorySettings    = "Settings"
 )
 
 func (m *Model) buildCommandPaletteItems() []CommandPaletteItem {
-	items := []CommandPaletteItem{
-		{Label: "S3 Explorer", Key: "1", Category: cpCategoryNav},
-		{Label: "SQS Queues", Key: "2", Category: cpCategoryNav},
-		{Label: "SNS Topics", Key: "3", Category: cpCategoryNav},
-		{Label: "Secrets", Key: "4", Category: cpCategoryNav},
-		{Label: "Settings", Key: "5", Category: cpCategoryNav},
+	items := make([]CommandPaletteItem, 0, 64)
+	for i, p := range m.visiblePanels() {
+		keyStr := fmt.Sprintf("%d", i+1)
+		if p == panelConfig {
+			cfgIdx := max(5, len(m.visibleServicePanels())+1)
+			if cfgIdx >= 10 {
+				keyStr = "0"
+			} else {
+				keyStr = fmt.Sprintf("%d", cfgIdx)
+			}
+		}
+		var label string
+		switch p {
+		case panelS3:
+			label = "S3 Explorer"
+		case panelSQS:
+			label = "SQS Queues"
+		case panelSNS:
+			label = "SNS Topics"
+		case panelSecrets:
+			label = "Secrets"
+		case panelCloudWatch:
+			label = "CloudWatch Logs"
+		case panelEventBridge:
+			label = "EventBridge"
+		case panelConfig:
+			label = "Settings"
+		}
+		if label != "" {
+			items = append(items, CommandPaletteItem{Label: label, Key: keyStr, Category: cpCategoryNav})
+		}
+	}
+	items = append(items,
+		CommandPaletteItem{Label: "Previous Tab", Key: "[", Category: cpCategoryNav},
+		CommandPaletteItem{Label: "Next Tab", Key: "]", Category: cpCategoryNav},
+	)
+	items = append(items, []CommandPaletteItem{
 
 		{Label: "Quit", Key: "q / ctrl+c", Category: cpCategoryGlobal},
 		{Label: "Command Logs", Key: "o", Category: cpCategoryGlobal},
@@ -85,9 +119,11 @@ func (m *Model) buildCommandPaletteItems() []CommandPaletteItem {
 
 		{Label: "Edit Field", Key: "enter", Category: cpCategorySettings},
 		{Label: "Save Config", Key: "s", Category: cpCategorySettings},
+		{Label: "Test Connection", Key: "t", Category: cpCategorySettings},
+		{Label: "Cycle Provider Preset", Key: "P", Category: cpCategorySettings},
 		{Label: "Export Snapshot", Key: "E", Category: cpCategorySettings},
 		{Label: "Load Snapshot", Key: "L", Category: cpCategorySettings},
-	}
+	}...)
 
 	return items
 }
@@ -153,8 +189,16 @@ func (m *Model) dispatchCommand(item CommandPaletteItem) tea.Cmd {
 		return m.activatePanel(panelSNS)
 	case "Secrets":
 		return m.activatePanel(panelSecrets)
+	case "CloudWatch Logs":
+		return m.activatePanel(panelCloudWatch)
+	case "EventBridge":
+		return m.activatePanel(panelEventBridge)
 	case "Settings":
 		return m.activatePanel(panelConfig)
+	case "Previous Tab":
+		return m.cycleTab(-1)
+	case "Next Tab":
+		return m.cycleTab(1)
 	case "Quit":
 		return tea.Quit
 	case "Command Logs":
@@ -369,6 +413,16 @@ func (m *Model) dispatchCommand(item CommandPaletteItem) tea.Cmd {
 			_ = m.activatePanel(panelConfig)
 		}
 		return commandPaletteKeyCmd("s")
+	case "Test Connection":
+		if m.activeTab != panelConfig {
+			_ = m.activatePanel(panelConfig)
+		}
+		return commandPaletteKeyCmd("t")
+	case "Cycle Provider Preset":
+		if m.activeTab != panelConfig {
+			_ = m.activatePanel(panelConfig)
+		}
+		return commandPaletteKeyCmd("P")
 	case "Export Snapshot":
 		if m.activeTab != panelConfig {
 			_ = m.activatePanel(panelConfig)
@@ -400,59 +454,86 @@ func commandPaletteKeyCmd(key string) tea.Cmd {
 }
 
 func (m *Model) renderCommandPalette() string {
-	categories := make(map[string][]CommandPaletteItem)
-	var catOrder []string
+	maxW := m.width - 8
+	if maxW > 76 {
+		maxW = 76
+	}
+	if maxW < 28 {
+		maxW = 28
+	}
+	maxH := m.height - 6
+	if maxH < 8 {
+		maxH = 8
+	}
 
-	for _, item := range m.commandPaletteFiltered {
-		if _, exists := categories[item.Category]; !exists {
-			catOrder = append(catOrder, item.Category)
+	maxListLines := maxH - 7
+	if maxListLines < 4 {
+		maxListLines = 4
+	}
+
+	type paletteRow struct {
+		isHeader bool
+		category string
+		item     CommandPaletteItem
+		itemIdx  int
+	}
+
+	var rows []paletteRow
+	lastCat := ""
+	cursorRow := 0
+	for idx, item := range m.commandPaletteFiltered {
+		if item.Category != lastCat {
+			rows = append(rows, paletteRow{isHeader: true, category: item.Category})
+			lastCat = item.Category
 		}
-		categories[item.Category] = append(categories[item.Category], item)
+		if idx == m.commandPaletteCursor {
+			cursorRow = len(rows)
+		}
+		rows = append(rows, paletteRow{item: item, itemIdx: idx})
 	}
 
 	var lines []string
-	globalIndex := 0
-
-	for _, cat := range catOrder {
-		lines = append(lines, m.styles.CPCategory.Render(" "+cat))
-		for _, item := range categories[cat] {
-			prefix := "  "
-			if globalIndex == m.commandPaletteCursor {
-				prefix = m.styles.Cursor.Render("▶ ")
+	if len(rows) == 0 {
+		lines = append(lines, m.styles.InfoText.Render("  No matching commands"))
+	} else {
+		start, end := visibleRange(len(rows), cursorRow, maxListLines)
+		innerW := maxW - 6
+		if innerW < 16 {
+			innerW = 16
+		}
+		for r := start; r < end; r++ {
+			row := rows[r]
+			if row.isHeader {
+				lines = append(lines, m.styles.CPCategory.Render(" "+row.category))
+				continue
 			}
-			keyStr := m.styles.CPKey.Render(item.Key)
-			label := item.Label
-
-			if globalIndex == m.commandPaletteCursor {
-				lines = append(lines, m.styles.CPSelected.Render(prefix+label)+"  "+keyStr)
+			keyStr := m.styles.CPKey.Render(row.item.Key)
+			keyW := lipgloss.Width(row.item.Key)
+			labelW := innerW - keyW - 4
+			if labelW < 8 {
+				labelW = 8
+			}
+			label := padRight(truncateToWidth(row.item.Label, labelW), labelW)
+			if row.itemIdx == m.commandPaletteCursor {
+				lines = append(lines, m.styles.Cursor.Render("▶ ")+m.styles.CPSelected.Render(label)+"  "+keyStr)
 			} else {
-				lines = append(lines, m.styles.CPItem.Render(prefix+label)+"  "+m.styles.InfoText.Render(keyStr))
+				lines = append(lines, "  "+m.styles.CPItem.Render(label)+"  "+m.styles.InfoText.Render(row.item.Key))
 			}
-			globalIndex++
 		}
 	}
 
-	listContent := lipgloss.JoinVertical(lipgloss.Left, lines...)
-	if listContent == "" {
-		listContent = m.styles.InfoText.Render("  No matching commands")
-	}
-
-	input := m.commandPaletteInput.View()
+	tc := m.themeColors()
+	div := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Border)).Render(strings.Repeat("─", max(10, maxW-6)))
+	footer := m.styles.InfoText.Render("↑/↓ navigate  •  enter run  •  esc close")
 
 	modalContent := lipgloss.JoinVertical(lipgloss.Left,
-		input,
-		"",
-		listContent,
+		m.styles.Title.Render("Command Palette"),
+		m.commandPaletteInput.View(),
+		div,
+		lipgloss.JoinVertical(lipgloss.Left, lines...),
+		div,
+		footer,
 	)
-
-	maxW := m.width - 2
-	if maxW < 12 {
-		maxW = 12
-	}
-	maxH := m.height - 2
-	if maxH < 6 {
-		maxH = 6
-	}
 
 	return m.styles.Modal.
 		Width(maxW).

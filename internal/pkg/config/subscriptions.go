@@ -23,6 +23,12 @@ func NewFileSubscriptionStore(fileName string) *FileSubscriptionStore {
 	}
 }
 
+func (s *FileSubscriptionStore) Path() string {
+	return s.filePath
+}
+
+var _ domain.PathProvider = (*FileSubscriptionStore)(nil)
+
 func (s *FileSubscriptionStore) LoadAll() ([]domain.ManagedSubscription, error) {
 	data, err := os.ReadFile(s.filePath)
 	if err != nil {
@@ -47,17 +53,12 @@ func (s *FileSubscriptionStore) SaveAll(subs []domain.ManagedSubscription) error
 		subs = []domain.ManagedSubscription{}
 	}
 
-	dir := filepath.Dir(s.filePath)
-	if err := os.MkdirAll(dir, 0750); err != nil {
-		return err
-	}
-
 	data, err := json.MarshalIndent(subs, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	return os.WriteFile(s.filePath, data, 0600)
+	return writeFileAtomic(s.filePath, data, 0600)
 }
 
 var _ domain.SubscriptionStore = (*FileSubscriptionStore)(nil)

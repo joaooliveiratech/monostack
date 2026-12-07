@@ -50,6 +50,9 @@ func (m Model) renderCommandLog(width int) string {
 			prefix = "▶ "
 		}
 		lineStr := fmt.Sprintf("%s%s  %s  %-18s  %s", prefix, timeStr, icon, entry.Action, target)
+		if width > 0 {
+			lineStr = truncateToWidth(lineStr, width)
+		}
 		if m.isIndexSelected(selectionCommandLogs, i) || i == m.commandLogCursor {
 			lineStr = m.styles.SelectedListItem.Render(lineStr)
 		}
@@ -57,6 +60,9 @@ func (m Model) renderCommandLog(width int) string {
 
 		if entry.Error != nil {
 			errText := "    " + entry.Error.Error()
+			if width > 0 {
+				errText = truncateToWidth(errText, width)
+			}
 			if m.isIndexSelected(selectionCommandLogs, i) || i == m.commandLogCursor {
 				errText = m.styles.SelectedListItem.Render(errText)
 			} else {
@@ -85,18 +91,20 @@ func (m Model) renderLogsModal() string {
 		vpHeight = 3
 	}
 
-	if m.logViewport.Width != innerWidth || m.logViewport.Height != vpHeight {
-		m.logViewport = viewport.New(innerWidth, vpHeight)
+	vp := m.logViewport
+	if vp.Width != innerWidth || vp.Height != vpHeight {
+		yOff := vp.YOffset
+		vp = viewport.New(innerWidth, vpHeight)
+		vp.SetContent(m.renderCommandLog(innerWidth))
+		vp.YOffset = yOff
 	} else {
-		m.logViewport.Width = innerWidth
-		m.logViewport.Height = vpHeight
+		vp.SetContent(m.renderCommandLog(innerWidth))
 	}
-	m.logViewport.SetContent(m.renderCommandLog(innerWidth))
 
 	if len(m.commandLogs) == 0 {
 		builder.WriteString(m.styles.InfoText.Render("No commands executed yet.") + "\n\n")
 	} else {
-		builder.WriteString(m.logViewport.View())
+		builder.WriteString(m.renderViewportWithScrollbar(vp, true))
 		builder.WriteString("\n\n")
 	}
 

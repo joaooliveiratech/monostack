@@ -11,10 +11,12 @@ import (
 )
 
 type AWSUseCase struct {
-	s3      domain.S3Manager
-	sqs     domain.SQSManager
-	sns     domain.SNSManager
-	secrets domain.SecretsManager
+	s3          domain.S3Manager
+	sqs         domain.SQSManager
+	sns         domain.SNSManager
+	secrets     domain.SecretsManager
+	cloudwatch  domain.CloudWatchLogsManager
+	eventbridge domain.EventBridgeManager
 }
 
 func NewAWSUseCase(s3 domain.S3Manager, sqs domain.SQSManager, sns domain.SNSManager, secrets domain.SecretsManager) *AWSUseCase {
@@ -24,6 +26,16 @@ func NewAWSUseCase(s3 domain.S3Manager, sqs domain.SQSManager, sns domain.SNSMan
 		sns:     sns,
 		secrets: secrets,
 	}
+}
+
+func (uc *AWSUseCase) WithCloudWatch(cw domain.CloudWatchLogsManager) *AWSUseCase {
+	uc.cloudwatch = cw
+	return uc
+}
+
+func (uc *AWSUseCase) WithEventBridge(eb domain.EventBridgeManager) *AWSUseCase {
+	uc.eventbridge = eb
+	return uc
 }
 
 func (uc *AWSUseCase) ListS3Buckets(ctx context.Context, cfg *domain.AWSConfig) ([]domain.S3Bucket, error) {
@@ -136,6 +148,14 @@ func (uc *AWSUseCase) HealthCheck(ctx context.Context, cfg *domain.AWSConfig) er
 			_, err = uc.sns.ListTopics(ctx, cfg)
 		case domain.ServiceSecrets:
 			_, err = uc.secrets.ListSecrets(ctx, cfg)
+		case domain.ServiceCloudWatch:
+			if uc.cloudwatch != nil {
+				_, err = uc.cloudwatch.ListLogGroups(ctx, cfg)
+			}
+		case domain.ServiceEventBridge:
+			if uc.eventbridge != nil {
+				_, err = uc.eventbridge.ListEventBuses(ctx, cfg)
+			}
 		}
 		if err != nil {
 			return err
@@ -147,7 +167,7 @@ func (uc *AWSUseCase) HealthCheck(ctx context.Context, cfg *domain.AWSConfig) er
 
 func (uc *AWSUseCase) HealthCheckAll(ctx context.Context, cfg *domain.AWSConfig) domain.ServiceHealth {
 	if cfg.UseMock {
-		return domain.ServiceHealth{S3: true, SQS: true, SNS: true, Secrets: true}
+		return domain.ServiceHealth{S3: true, SQS: true, SNS: true, Secrets: true, CloudWatch: true, EventBridge: true}
 	}
 
 	enabled := domain.NormalizeEnabledServices(cfg.EnabledServices)
@@ -177,6 +197,16 @@ func (uc *AWSUseCase) HealthCheckAll(ctx context.Context, cfg *domain.AWSConfig)
 			case domain.ServiceSecrets:
 				_, err := uc.secrets.ListSecrets(ctx, cfg)
 				up = err == nil
+			case domain.ServiceCloudWatch:
+				if uc.cloudwatch != nil {
+					_, err := uc.cloudwatch.ListLogGroups(ctx, cfg)
+					up = err == nil
+				}
+			case domain.ServiceEventBridge:
+				if uc.eventbridge != nil {
+					_, err := uc.eventbridge.ListEventBuses(ctx, cfg)
+					up = err == nil
+				}
 			}
 			results <- result{service: service, up: up}
 		}()
@@ -196,9 +226,83 @@ func (uc *AWSUseCase) HealthCheckAll(ctx context.Context, cfg *domain.AWSConfig)
 			health.SNS = result.up
 		case domain.ServiceSecrets:
 			health.Secrets = result.up
+		case domain.ServiceCloudWatch:
+			health.CloudWatch = result.up
+		case domain.ServiceEventBridge:
+			health.EventBridge = result.up
 		}
 	}
 	return health
+}
+
+func (uc *AWSUseCase) ListCloudWatchLogGroups(ctx context.Context, cfg *domain.AWSConfig) ([]domain.CloudWatchLogGroup, error) {
+	if uc.cloudwatch == nil {
+		return nil, fmt.Errorf("CloudWatch Logs adapter is not configured")
+	}
+	return uc.cloudwatch.ListLogGroups(ctx, cfg)
+}
+
+func (uc *AWSUseCase) ListCloudWatchLogStreams(ctx context.Context, cfg *domain.AWSConfig, groupName string) ([]domain.CloudWatchLogStream, error) {
+	if uc.cloudwatch == nil {
+		return nil, fmt.Errorf("CloudWatch Logs adapter is not configured")
+	}
+	return uc.cloudwatch.ListLogStreams(ctx, cfg, groupName)
+}
+
+func (uc *AWSUseCase) GetCloudWatchLogEvents(ctx context.Context, cfg *domain.AWSConfig, groupName, streamName string, limit int32) ([]domain.CloudWatchLogEvent, error) {
+	if uc.cloudwatch == nil {
+		return nil, fmt.Errorf("CloudWatch Logs adapter is not configured")
+	}
+	return uc.cloudwatch.GetLogEvents(ctx, cfg, groupName, streamName, limit)
+}
+
+func (uc *AWSUseCase) CreateCloudWatchLogGroup(ctx context.Context, cfg *domain.AWSConfig, groupName string) error {
+	if uc.cloudwatch == nil {
+		return fmt.Errorf("CloudWatch Logs adapter is not configured")
+	}
+	return uc.cloudwatch.CreateLogGroup(ctx, cfg, groupName)
+}
+
+func (uc *AWSUseCase) DeleteCloudWatchLogGroup(ctx context.Context, cfg *domain.AWSConfig, groupName string) error {
+	if uc.cloudwatch == nil {
+		return fmt.Errorf("CloudWatch Logs adapter is not configured")
+	}
+	return uc.cloudwatch.DeleteLogGroup(ctx, cfg, groupName)
+}
+
+func (uc *AWSUseCase) ListEventBridgeBuses(ctx context.Context, cfg *domain.AWSConfig) ([]domain.EventBridgeBus, error) {
+	if uc.eventbridge == nil {
+		return nil, fmt.Errorf("EventBridge adapter is not configured")
+	}
+	return uc.eventbridge.ListEventBuses(ctx, cfg)
+}
+
+func (uc *AWSUseCase) ListEventBridgeRules(ctx context.Context, cfg *domain.AWSConfig, busName string) ([]domain.EventBridgeRule, error) {
+	if uc.eventbridge == nil {
+		return nil, fmt.Errorf("EventBridge adapter is not configured")
+	}
+	return uc.eventbridge.ListRules(ctx, cfg, busName)
+}
+
+func (uc *AWSUseCase) PutEventBridgeEvent(ctx context.Context, cfg *domain.AWSConfig, busName, source, detailType, detailJSON string) error {
+	if uc.eventbridge == nil {
+		return fmt.Errorf("EventBridge adapter is not configured")
+	}
+	return uc.eventbridge.PutEvent(ctx, cfg, busName, source, detailType, detailJSON)
+}
+
+func (uc *AWSUseCase) CreateEventBridgeBus(ctx context.Context, cfg *domain.AWSConfig, name string) error {
+	if uc.eventbridge == nil {
+		return fmt.Errorf("EventBridge adapter is not configured")
+	}
+	return uc.eventbridge.CreateEventBus(ctx, cfg, name)
+}
+
+func (uc *AWSUseCase) DeleteEventBridgeBus(ctx context.Context, cfg *domain.AWSConfig, name string) error {
+	if uc.eventbridge == nil {
+		return fmt.Errorf("EventBridge adapter is not configured")
+	}
+	return uc.eventbridge.DeleteEventBus(ctx, cfg, name)
 }
 
 func (uc *AWSUseCase) DeleteSQSQueue(ctx context.Context, cfg *domain.AWSConfig, queueURL string) error {

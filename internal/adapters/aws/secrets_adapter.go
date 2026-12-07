@@ -34,35 +34,45 @@ func (a *SecretsAdapter) ListSecrets(ctx context.Context, cfg *domain.AWSConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Secrets client: %w", err)
 	}
-	var out *secretsmanager.ListSecretsOutput
-	err = retry.Do(ctx, retry.DefaultConfig, func() error {
-		var innerErr error
-		out, innerErr = client.ListSecrets(ctx, &secretsmanager.ListSecretsInput{})
-		return innerErr
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list secrets: %w", err)
-	}
-
 	var secrets []domain.Secret
-	for _, item := range out.SecretList {
-		secret := domain.Secret{
-			ARN:               aws.ToString(item.ARN),
-			Name:              aws.ToString(item.Name),
-			Description:       aws.ToString(item.Description),
-			CreatedDate:       formatTime(item.CreatedDate),
-			LastChangedDate:   formatTime(item.LastChangedDate),
-			DeletedDate:       formatTime(item.DeletedDate),
-			PrimaryRegion:     aws.ToString(item.PrimaryRegion),
-			KMSKeyID:          aws.ToString(item.KmsKeyId),
-			RotationEnabled:   aws.ToBool(item.RotationEnabled),
-			RotationLambdaARN: aws.ToString(item.RotationLambdaARN),
-			VersionCount:      len(item.SecretVersionsToStages),
+	var nextToken *string
+	for {
+		var out *secretsmanager.ListSecretsOutput
+		err = retry.Do(ctx, retry.DefaultConfig, func() error {
+			var innerErr error
+			out, innerErr = client.ListSecrets(ctx, &secretsmanager.ListSecretsInput{
+				NextToken: nextToken,
+			})
+			return innerErr
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to list secrets: %w", err)
 		}
-		if secret.VersionCount == 0 {
-			secret.VersionCount = 1
+
+		for _, item := range out.SecretList {
+			secret := domain.Secret{
+				ARN:               aws.ToString(item.ARN),
+				Name:              aws.ToString(item.Name),
+				Description:       aws.ToString(item.Description),
+				CreatedDate:       formatTime(item.CreatedDate),
+				LastChangedDate:   formatTime(item.LastChangedDate),
+				DeletedDate:       formatTime(item.DeletedDate),
+				PrimaryRegion:     aws.ToString(item.PrimaryRegion),
+				KMSKeyID:          aws.ToString(item.KmsKeyId),
+				RotationEnabled:   aws.ToBool(item.RotationEnabled),
+				RotationLambdaARN: aws.ToString(item.RotationLambdaARN),
+				VersionCount:      len(item.SecretVersionsToStages),
+			}
+			if secret.VersionCount == 0 {
+				secret.VersionCount = 1
+			}
+			secrets = append(secrets, secret)
 		}
-		secrets = append(secrets, secret)
+
+		if out.NextToken == nil || *out.NextToken == "" {
+			break
+		}
+		nextToken = out.NextToken
 	}
 	return secrets, nil
 }
@@ -158,23 +168,35 @@ func (a *SecretsAdapter) ListSecretVersions(ctx context.Context, cfg *domain.AWS
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Secrets client: %w", err)
 	}
-	var out *secretsmanager.ListSecretVersionIdsOutput
-	err = retry.Do(ctx, retry.DefaultConfig, func() error {
-		var innerErr error
-		out, innerErr = client.ListSecretVersionIds(ctx, &secretsmanager.ListSecretVersionIdsInput{SecretId: aws.String(secretID), IncludeDeprecated: aws.Bool(true)})
-		return innerErr
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list versions for %s: %w", secretID, err)
-	}
-
-	versions := make([]domain.SecretVersion, 0, len(out.Versions))
-	for _, version := range out.Versions {
-		versions = append(versions, domain.SecretVersion{
-			VersionID:   aws.ToString(version.VersionId),
-			Stages:      append([]string(nil), version.VersionStages...),
-			CreatedDate: formatTime(version.CreatedDate),
+	var versions []domain.SecretVersion
+	var nextToken *string
+	for {
+		var out *secretsmanager.ListSecretVersionIdsOutput
+		err = retry.Do(ctx, retry.DefaultConfig, func() error {
+			var innerErr error
+			out, innerErr = client.ListSecretVersionIds(ctx, &secretsmanager.ListSecretVersionIdsInput{
+				SecretId:          aws.String(secretID),
+				IncludeDeprecated: aws.Bool(true),
+				NextToken:         nextToken,
+			})
+			return innerErr
 		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to list versions for %s: %w", secretID, err)
+		}
+
+		for _, version := range out.Versions {
+			versions = append(versions, domain.SecretVersion{
+				VersionID:   aws.ToString(version.VersionId),
+				Stages:      append([]string(nil), version.VersionStages...),
+				CreatedDate: formatTime(version.CreatedDate),
+			})
+		}
+
+		if out.NextToken == nil || *out.NextToken == "" {
+			break
+		}
+		nextToken = out.NextToken
 	}
 	return versions, nil
 }

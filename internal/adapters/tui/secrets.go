@@ -1,10 +1,17 @@
 package tui
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/joaooliveiratech/monostack/internal/domain"
@@ -209,4 +216,133 @@ func (m *Model) configureSecretsLayout() {
 
 	m.secretValueViewport = viewport.New(modalWidth-4, modalHeight-6)
 	m.refreshSecretValueViewport()
+}
+
+type secretKVPair struct {
+	Key   string
+	Value string
+}
+
+type secretsSnapshotSyncedMsg struct {
+	Path  string
+	Count int
+}
+
+type secretEnvExportedMsg struct {
+	Path string
+}
+
+func parseSecretJSONPairs(raw string) ([]secretKVPair, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return nil, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || len(obj) == 0 {
+		return nil, false
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pairs := make([]secretKVPair, 0, len(keys))
+	for _, k := range keys {
+		var val string
+		switch v := obj[k].(type) {
+		case string:
+			val = v
+		case nil:
+			val = "null"
+		default:
+			b, err := json.Marshal(v)
+			if err != nil {
+				val = fmt.Sprint(v)
+			} else {
+				val = string(b)
+			}
+		}
+		pairs = append(pairs, secretKVPair{Key: k, Value: val})
+	}
+	return pairs, true
+}
+
+func secretFormatSummary(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "Empty"
+	}
+	if pairs, ok := parseSecretJSONPairs(trimmed); ok {
+		return fmt.Sprintf("JSON (%d %s)", len(pairs), func() string {
+			if len(pairs) == 1 {
+				return "key"
+			}
+			return "keys"
+		}())
+	}
+	if json.Valid([]byte(trimmed)) {
+		return "JSON"
+	}
+	return "Plain text"
+}
+
+func formatSecretAsEnv(raw string) string {
+	if pairs, ok := parseSecretJSONPairs(raw); ok {
+		var lines []string
+		for _, p := range pairs {
+			k := strings.ToUpper(strings.NewReplacer("-", "_", ".", "_", "/", "_", " ", "_").Replace(p.Key))
+			v := p.Value
+			if strings.ContainsAny(v, " \t\n\"'") {
+				v = fmt.Sprintf("%q", v)
+			}
+			lines = append(lines, fmt.Sprintf("%s=%s", k, v))
+		}
+		return strings.Join(lines, "\n") + "\n"
+	}
+	return fmt.Sprintf("SECRET_VALUE=%q\n", strings.TrimSpace(raw))
+}
+
+func (m *Model) syncSecretsToSnapshotCmd() tea.Cmd {
+	return func() tea.Msg {
+		if m.snapshotUseCase == nil {
+			return errMsg{Error: fmt.Errorf("snapshot usecase is not configured")}
+		}
+		rawPath := ""
+		if m.config != nil {
+			rawPath = m.config.SnapshotPath
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		writtenPath, count, err := m.snapshotUseCase.SyncSecretsToSnapshot(ctx, expandPath(rawPath))
+		if err != nil {
+			return errMsg{Error: err}
+		}
+		return secretsSnapshotSyncedMsg{Path: writtenPath, Count: count}
+	}
+}
+
+func (m *Model) exportSecretToEnvCmd(secretName, rawValue string) tea.Cmd {
+	return func() tea.Msg {
+		if strings.TrimSpace(rawValue) == "" {
+			return errMsg{Error: fmt.Errorf("secret value is empty; reveal or load it first")}
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			home = "."
+		}
+		outDir := filepath.Join(home, "Downloads", "monostack")
+		if err := os.MkdirAll(outDir, 0o750); err != nil {
+			return errMsg{Error: fmt.Errorf("cannot create export directory: %w", err)}
+		}
+		safeName := strings.NewReplacer("/", "_", "\\", "_", " ", "_", ":", "_").Replace(strings.TrimSpace(secretName))
+		if safeName == "" {
+			safeName = "secret"
+		}
+		outPath := filepath.Join(outDir, safeName+".env")
+		content := formatSecretAsEnv(rawValue)
+		if err := os.WriteFile(outPath, []byte(content), 0o600); err != nil {
+			return errMsg{Error: fmt.Errorf("failed to write .env file: %w", err)}
+		}
+		return secretEnvExportedMsg{Path: outPath}
+	}
 }

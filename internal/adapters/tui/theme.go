@@ -250,20 +250,21 @@ func buildThemeStyles(t ThemeColors) styles {
 			PaddingLeft(1),
 
 		Footer: lipgloss.NewStyle().
+			Background(lipgloss.Color(t.Surface)).
 			Foreground(lipgloss.Color(t.Subtle)).
 			Padding(0, 1),
 
 		ActiveTab: lipgloss.NewStyle().
+			Background(lipgloss.Color(t.Raised)).
 			Foreground(lipgloss.Color(t.Cyan)).
 			Bold(true).
-			Underline(true).
 			Padding(0, 1).
-			MarginRight(2),
+			MarginRight(1),
 
 		InactiveTab: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(t.Subtle)).
 			Padding(0, 1).
-			MarginRight(2),
+			MarginRight(1),
 
 		BorderPanel: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -293,6 +294,14 @@ func buildThemeStyles(t ThemeColors) styles {
 			Bold(true).
 			Padding(0, 1),
 
+		ToastWarning: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(t.Warning)).
+			Background(lipgloss.Color(t.Raised)).
+			Foreground(lipgloss.Color(t.Warning)).
+			Bold(true).
+			Padding(0, 1),
+
 		ToastError: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color(t.Error)).
@@ -311,8 +320,7 @@ func buildThemeStyles(t ThemeColors) styles {
 
 		Title: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(t.Cyan)).
-			Bold(true).
-			Padding(0, 1),
+			Bold(true),
 
 		Highlight: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(t.Cyan)),

@@ -16,10 +16,12 @@ func (e *ConnectionError) Unwrap() error {
 }
 
 type ServiceHealth struct {
-	S3      bool
-	SQS     bool
-	SNS     bool
-	Secrets bool
+	S3          bool
+	SQS         bool
+	SNS         bool
+	Secrets     bool
+	CloudWatch  bool
+	EventBridge bool
 }
 
 func (h ServiceHealth) AllOK() bool {

@@ -47,8 +47,12 @@ func main() {
 	sqsAdapter := awsAdapter.NewSQSAdapter(cache)
 	snsAdapter := awsAdapter.NewSNSAdapter(cache)
 	secretsAdapter := awsAdapter.NewSecretsAdapter(cache)
+	cwAdapter := awsAdapter.NewCloudWatchAdapter(cache)
+	ebAdapter := awsAdapter.NewEventBridgeAdapter(cache)
 
-	awsUseCase := usecase.NewAWSUseCase(s3Adapter, sqsAdapter, snsAdapter, secretsAdapter)
+	awsUseCase := usecase.NewAWSUseCase(s3Adapter, sqsAdapter, snsAdapter, secretsAdapter).
+		WithCloudWatch(cwAdapter).
+		WithEventBridge(ebAdapter)
 	snapshotUseCase := usecase.NewSnapshotUseCase(awsUseCase, cfgUseCase)
 
 	tui.Version = version

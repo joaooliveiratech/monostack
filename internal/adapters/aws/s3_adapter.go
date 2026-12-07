@@ -159,10 +159,18 @@ func (a *S3Adapter) CreateBucket(ctx context.Context, cfg *domain.AWSConfig, nam
 	if err != nil {
 		return fmt.Errorf("failed to get S3 client: %w", err)
 	}
+	input := &s3.CreateBucketInput{
+		Bucket: aws.String(name),
+	}
+	// Real AWS requires LocationConstraint for all regions other than us-east-1.
+	region := strings.TrimSpace(cfg.Region)
+	if strings.TrimSpace(cfg.EndpointURL) == "" && region != "" && region != "us-east-1" {
+		input.CreateBucketConfiguration = &s3types.CreateBucketConfiguration{
+			LocationConstraint: s3types.BucketLocationConstraint(region),
+		}
+	}
 	err = retry.Do(ctx, retry.DefaultConfig, func() error {
-		_, innerErr := client.CreateBucket(ctx, &s3.CreateBucketInput{
-			Bucket: aws.String(name),
-		})
+		_, innerErr := client.CreateBucket(ctx, input)
 		return innerErr
 	})
 	if err != nil {
@@ -205,6 +213,60 @@ func (a *S3Adapter) CreateFolder(ctx context.Context, cfg *domain.AWSConfig, buc
 const multipartPartSize = 5 * 1024 * 1024
 const multipartMinThreshold = 5 * 1024 * 1024
 
+func openLocalFileForUpload(filePath string) (*os.File, int64, error) {
+	trimmed := strings.TrimSpace(filePath)
+	if trimmed == "" {
+		return nil, 0, fmt.Errorf("file path is required")
+	}
+	cleanPath := filepath.Clean(trimmed)
+	for _, seg := range strings.Split(cleanPath, string(os.PathSeparator)) {
+		if seg == ".." {
+			return nil, 0, fmt.Errorf("invalid file path: %s", filePath)
+		}
+	}
+
+	file, err := os.Open(cleanPath)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to open local file: %w", err)
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("failed to stat file: %w", err)
+	}
+	if info.IsDir() {
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("path is a directory, not a file: %s", filePath)
+	}
+	return file, info.Size(), nil
+}
+
+func detectContentType(key string) *string {
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(key), "."))
+	if ct, ok := commonContentTypes[ext]; ok {
+		return aws.String(ct)
+	}
+	return nil
+}
+
+func putFileWithRetry(ctx context.Context, client *s3.Client, bucket, key string, file *os.File, metadata map[string]string) error {
+	ct := detectContentType(key)
+	return retry.Do(ctx, retry.DefaultConfig, func() error {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("failed to rewind file for upload: %w", err)
+		}
+		_, innerErr := client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:      aws.String(bucket),
+			Key:         aws.String(key),
+			Body:        file,
+			ContentType: ct,
+			Metadata:    metadata,
+		})
+		return innerErr
+	})
+}
+
 func (a *S3Adapter) UploadObject(ctx context.Context, cfg *domain.AWSConfig, bucket string, key string, filePath string) error {
 	if cfg.UseMock {
 		return nil
@@ -215,87 +277,24 @@ func (a *S3Adapter) UploadObject(ctx context.Context, cfg *domain.AWSConfig, buc
 		return fmt.Errorf("failed to get S3 client: %w", err)
 	}
 
-	cleanPath := filepath.Clean(filePath)
-	if strings.Contains(cleanPath, "..") {
-		return fmt.Errorf("invalid file path: %s", filePath)
-	}
-
-	file, err := os.Open(cleanPath)
+	file, size, err := openLocalFileForUpload(filePath)
 	if err != nil {
-		return fmt.Errorf("failed to open local file: %w", err)
+		return err
 	}
 	defer file.Close()
-
-	size, err := file.Seek(0, io.SeekEnd)
-	if err != nil {
-		return fmt.Errorf("failed to stat file: %w", err)
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("failed to seek file: %w", err)
-	}
 
 	if size >= multipartMinThreshold {
 		return a.uploadMultipart(ctx, cfg, client, bucket, key, file, size)
 	}
 
-	input := &s3.PutObjectInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
-		Body:   file,
-	}
-
-	err = retry.Do(ctx, retry.DefaultConfig, func() error {
-		_, innerErr := client.PutObject(ctx, input)
-		return innerErr
-	})
-	if err != nil {
+	if err := putFileWithRetry(ctx, client, bucket, key, file, nil); err != nil {
 		return fmt.Errorf("failed to upload object: %w", err)
 	}
 	return nil
 }
 
 func (a *S3Adapter) UploadObjectMultipart(ctx context.Context, cfg *domain.AWSConfig, bucket string, key string, filePath string) error {
-	if cfg.UseMock {
-		return nil
-	}
-
-	client, err := a.cache.S3(ctx, cfg)
-	if err != nil {
-		return fmt.Errorf("failed to get S3 client: %w", err)
-	}
-
-	cleanPath := filepath.Clean(filePath)
-	if strings.Contains(cleanPath, "..") {
-		return fmt.Errorf("invalid file path: %s", filePath)
-	}
-
-	file, err := os.Open(cleanPath)
-	if err != nil {
-		return fmt.Errorf("failed to open local file: %w", err)
-	}
-	defer file.Close()
-
-	size, err := file.Seek(0, io.SeekEnd)
-	if err != nil {
-		return fmt.Errorf("failed to stat file: %w", err)
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("failed to seek file: %w", err)
-	}
-
-	if size < multipartMinThreshold {
-		input := &s3.PutObjectInput{
-			Bucket: aws.String(bucket),
-			Key:    aws.String(key),
-			Body:   file,
-		}
-		return retry.Do(ctx, retry.DefaultConfig, func() error {
-			_, innerErr := client.PutObject(ctx, input)
-			return innerErr
-		})
-	}
-
-	return a.uploadMultipart(ctx, cfg, client, bucket, key, file, size)
+	return a.UploadObject(ctx, cfg, bucket, key, filePath)
 }
 
 func (a *S3Adapter) uploadMultipart(ctx context.Context, cfg *domain.AWSConfig, client *s3.Client, bucket, key string, file *os.File, size int64) error {
@@ -376,34 +375,13 @@ func (a *S3Adapter) UploadObjectWithMetadata(ctx context.Context, cfg *domain.AW
 		return fmt.Errorf("failed to get S3 client: %w", err)
 	}
 
-	cleanPath := filepath.Clean(filePath)
-	if strings.Contains(cleanPath, "..") {
-		return fmt.Errorf("invalid file path: %s", filePath)
-	}
-
-	file, err := os.Open(cleanPath)
+	file, _, err := openLocalFileForUpload(filePath)
 	if err != nil {
-		return fmt.Errorf("failed to open local file: %w", err)
+		return err
 	}
 	defer file.Close()
 
-	input := &s3.PutObjectInput{
-		Bucket:   aws.String(bucket),
-		Key:      aws.String(key),
-		Body:     file,
-		Metadata: metadata,
-	}
-
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(key), "."))
-	if ct, ok := commonContentTypes[ext]; ok {
-		input.ContentType = aws.String(ct)
-	}
-
-	err = retry.Do(ctx, retry.DefaultConfig, func() error {
-		_, innerErr := client.PutObject(ctx, input)
-		return innerErr
-	})
-	if err != nil {
+	if err := putFileWithRetry(ctx, client, bucket, key, file, metadata); err != nil {
 		return fmt.Errorf("failed to upload object with metadata: %w", err)
 	}
 	return nil

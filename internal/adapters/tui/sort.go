@@ -6,11 +6,17 @@ type sortState struct {
 }
 
 func (s *sortState) Cycle(maxField int) {
-	s.field = (s.field + 1) % (maxField + 1)
-	s.ascending = !s.ascending
-	if s.field == 0 {
-		s.ascending = true
+	if maxField <= 0 {
+		s.field = 0
+		s.ascending = !s.ascending
+		return
 	}
+	if !s.ascending {
+		s.ascending = true
+		return
+	}
+	s.field = (s.field + 1) % (maxField + 1)
+	s.ascending = false
 }
 
 func (s sortState) Field() int      { return s.field }

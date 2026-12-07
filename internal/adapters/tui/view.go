@@ -20,8 +20,12 @@ func (m Model) View() string {
 
 	header := m.renderHeader()
 	tabBar := m.renderTabBar()
-	body := m.renderBody()
 	footer := m.renderFooter()
+	bodyHeight := m.height - lipgloss.Height(header) - lipgloss.Height(tabBar) - lipgloss.Height(footer)
+	if bodyHeight < 5 {
+		bodyHeight = 5
+	}
+	body := m.renderBodyWithHeight(bodyHeight)
 
 	view := lipgloss.JoinVertical(lipgloss.Left,
 		header,
@@ -31,8 +35,13 @@ func (m Model) View() string {
 	)
 
 	if toastView := m.renderToasts(); toastView != "" {
-		startRow := lipgloss.Height(header) + lipgloss.Height(tabBar)
+		toastHeight := lipgloss.Height(toastView)
 		toastWidth := lipgloss.Width(toastView)
+		minRow := lipgloss.Height(header) + lipgloss.Height(tabBar)
+		startRow := m.height - lipgloss.Height(footer) - toastHeight - 1
+		if startRow < minRow {
+			startRow = minRow
+		}
 		startCol := m.width - toastWidth - 2
 		if startCol < 0 {
 			startCol = 0
@@ -48,90 +57,115 @@ func (m Model) View() string {
 			Render(progressView)
 	}
 
+	tc := m.themeColors()
+	modalBox := func(content string, border lipgloss.Color) string {
+		filled := fillModalBackground(content, tc.Raised)
+		return m.styles.Modal.BorderForeground(border).Render(filled)
+	}
+	infoModal := func(content string) string { return modalBox(content, lipgloss.Color(tc.Cyan)) }
+	dangerModal := func(content string) string { return modalBox(content, lipgloss.Color(tc.Error)) }
+	warnModal := func(content string) string { return modalBox(content, lipgloss.Color(tc.Warning)) }
+
 	var modalView string
 	switch {
 	case m.showS3ConfirmDelete:
-		modalView = m.styles.Modal.Render(m.renderS3ConfirmDeleteModal())
+		modalView = dangerModal(m.renderS3ConfirmDeleteModal())
 	case m.showSqsConfirmDelete:
-		modalView = m.styles.Modal.Render(m.renderSqsConfirmDeleteModal())
+		modalView = dangerModal(m.renderSqsConfirmDeleteModal())
 	case m.showSqsPurgeConfirm:
-		modalView = m.styles.Modal.Render(m.renderSqsPurgeConfirmModal())
+		modalView = dangerModal(m.renderSqsPurgeConfirmModal())
 	case m.showSqsPurgeAllConfirm:
-		modalView = m.styles.Modal.Render(m.renderSqsPurgeAllConfirmModal())
+		modalView = dangerModal(m.renderSqsPurgeAllConfirmModal())
 	case m.showSqsSubDeleteConfirm:
-		modalView = m.styles.Modal.Render(m.renderSqsSubDeleteConfirmModal())
+		modalView = dangerModal(m.renderSqsSubDeleteConfirmModal())
 	case m.showSqsSendModal:
-		modalView = m.styles.Modal.Render(m.renderSqsSendModal())
+		modalView = infoModal(m.renderSqsSendModal())
 	case m.showSqsRedriveModal:
-		modalView = m.styles.Modal.Render(m.renderSqsRedriveModal())
+		modalView = infoModal(m.renderSqsRedriveModal())
 	case m.showSnsPublishModal:
-		modalView = m.styles.Modal.Render(m.renderSnsPublishModal())
+		modalView = infoModal(m.renderSnsPublishModal())
 	case m.showS3CreateModal:
-		modalView = m.styles.Modal.Render(m.renderS3CreateBucketModal())
+		modalView = infoModal(m.renderS3CreateBucketModal())
 	case m.showS3CreateFolderModal:
-		modalView = m.styles.Modal.Render(m.renderS3CreateFolderModal())
+		modalView = infoModal(m.renderS3CreateFolderModal())
 	case m.showS3UploadModal:
-		modalView = m.styles.Modal.Render(m.renderS3UploadModal())
+		modalView = infoModal(m.renderS3UploadModal())
 	case m.showS3PreviewModal:
-		modalView = m.styles.Modal.Render(m.renderS3PreviewModal())
+		modalView = infoModal(m.renderS3PreviewModal())
 	case m.showS3VersionDeleteConfirm:
-		modalView = m.styles.Modal.Render(m.renderS3VersionDeleteConfirmModal())
+		modalView = dangerModal(m.renderS3VersionDeleteConfirmModal())
 	case m.showVersionsModal:
-		modalView = m.styles.Modal.Render(m.renderS3VersionsModal())
+		modalView = infoModal(m.renderS3VersionsModal())
 	case m.showSqsCreateModal:
-		modalView = m.styles.Modal.Render(m.renderSqsCreateQueueModal())
+		modalView = infoModal(m.renderSqsCreateQueueModal())
 	case m.showSnsCreateTopicModal:
-		modalView = m.styles.Modal.Render(m.renderSnsCreateTopicModal())
+		modalView = infoModal(m.renderSnsCreateTopicModal())
 	case m.showSnsSimpleSubModal:
-		modalView = m.styles.Modal.Render(m.renderSnsSimpleSubModal())
+		modalView = infoModal(m.renderSnsSimpleSubModal())
 	case m.showSnsBatchSubModal:
-		modalView = m.styles.Modal.Render(m.renderSnsBatchSubModal())
+		modalView = infoModal(m.renderSnsBatchSubModal())
 	case m.showSnsYamlApplyConfirm:
-		modalView = m.styles.Modal.Render(m.renderSnsYamlApplyConfirmModal())
+		modalView = warnModal(m.renderSnsYamlApplyConfirmModal())
 	case m.showSnsYamlImportModal:
-		modalView = m.styles.Modal.Render(m.renderSnsYamlImportModal())
+		modalView = infoModal(m.renderSnsYamlImportModal())
 	case m.showSqsBatchSubModal:
-		modalView = m.styles.Modal.Render(m.renderSqsBatchSubModal())
+		modalView = infoModal(m.renderSqsBatchSubModal())
 	case m.showSnsSubEditModal:
-		modalView = m.styles.Modal.Render(m.renderSnsEditSubModal())
+		modalView = infoModal(m.renderSnsEditSubModal())
 	case m.showSnsConfirmDelete:
-		modalView = m.styles.Modal.Render(m.renderSnsConfirmDeleteModal())
+		modalView = dangerModal(m.renderSnsConfirmDeleteModal())
 	case m.showSecretDeleteConfirm:
-		modalView = m.styles.Modal.Render(m.renderSecretDeleteConfirmModal())
+		modalView = dangerModal(m.renderSecretDeleteConfirmModal())
 	case m.showSecretRestoreConfirm:
-		modalView = m.styles.Modal.Render(m.renderSecretRestoreConfirmModal())
+		modalView = warnModal(m.renderSecretRestoreConfirmModal())
 	case m.showSecretPromoteConfirm:
-		modalView = m.styles.Modal.Render(m.renderSecretPromoteConfirmModal())
+		modalView = warnModal(m.renderSecretPromoteConfirmModal())
 	case m.showSecretClipboardConfirm:
-		modalView = m.styles.Modal.Render(m.renderSecretClipboardConfirmModal())
+		modalView = warnModal(m.renderSecretClipboardConfirmModal())
 	case m.showSecretCreateModal:
-		modalView = m.styles.Modal.Render(m.renderSecretCreateModal())
+		modalView = infoModal(m.renderSecretCreateModal())
 	case m.showSecretUpdateModal:
-		modalView = m.styles.Modal.Render(m.renderSecretUpdateModal())
+		modalView = infoModal(m.renderSecretUpdateModal())
 	case m.showSecretValueModal:
-		modalView = m.styles.Modal.Render(m.renderSecretValueModal())
+		modalView = infoModal(m.renderSecretValueModal())
 	case m.showExportModal:
-		modalView = m.styles.Modal.Render(m.renderExportProfileModal())
+		modalView = infoModal(m.renderExportProfileModal())
 	case m.showImportModal:
-		modalView = m.styles.Modal.Render(m.renderImportProfileModal())
+		modalView = infoModal(m.renderImportProfileModal())
 	case m.showSingleExportModal:
-		modalView = m.styles.Modal.Render(m.renderSingleExportModal())
+		modalView = infoModal(m.renderSingleExportModal())
 	case m.showSqsMessagesDeleteConfirm:
-		modalView = m.styles.Modal.Render(m.renderSqsMessagesDeleteConfirmModal())
+		modalView = dangerModal(m.renderSqsMessagesDeleteConfirmModal())
 	case m.showPeekModal:
-		modalView = m.styles.Modal.Render(m.renderPeekModal())
+		modalView = infoModal(m.renderPeekModal())
 	case m.showHelpModal:
 		modalView = m.renderHelpModal()
 	case m.showLogsModal:
-		modalView = m.styles.Modal.Render(m.renderLogsModal())
+		modalView = infoModal(m.renderLogsModal())
 	case m.showInspectionModal:
-		modalView = m.styles.Modal.Render(m.renderInspectionModal())
+		modalView = infoModal(m.renderInspectionModal())
 	case m.showProfileModal:
-		modalView = m.styles.Modal.Render(m.renderProfileModal())
+		modalView = infoModal(m.renderProfileModal())
 	case m.showProfileDeleteConfirm:
-		modalView = m.styles.Modal.Render(m.renderProfileDeleteConfirmModal())
+		modalView = dangerModal(m.renderProfileDeleteConfirmModal())
+	case m.showServicesModal:
+		modalView = infoModal(m.renderServicesModal())
+	case m.showSnapshotPathModal:
+		modalView = infoModal(m.renderSnapshotPathModal())
+	case m.showCWEventsModal:
+		modalView = infoModal(m.renderCWEventsModal())
+	case m.showCWCreateGroupModal:
+		modalView = infoModal(m.renderCWCreateGroupModal())
+	case m.showCWDeleteGroupConfirm:
+		modalView = dangerModal(m.renderCWDeleteGroupConfirmModal())
+	case m.showEBCreateBusModal:
+		modalView = infoModal(m.renderEBCreateBusModal())
+	case m.showEBDeleteBusConfirm:
+		modalView = dangerModal(m.renderEBDeleteBusConfirmModal())
+	case m.showEBPutEventModal:
+		modalView = infoModal(m.renderEBPutEventModal())
 	case m.showMultiDeleteConfirm:
-		modalView = m.styles.Modal.Render(m.renderMultiDeleteConfirmModal())
+		modalView = dangerModal(m.renderMultiDeleteConfirmModal())
 	case m.showCommandPalette:
 		modalView = m.renderCommandPalette()
 	}
@@ -156,31 +190,67 @@ func (m Model) View() string {
 		Render(view)
 }
 
+func fillModalBackground(content string, bgHex string) string {
+	sample := lipgloss.NewStyle().Background(lipgloss.Color(bgHex)).Render(" ")
+	bgPrefix := ""
+	if idx := strings.Index(sample, " "); idx > 0 {
+		bgPrefix = sample[:idx]
+	}
+	if bgPrefix == "" {
+		return content
+	}
+
+	lines := strings.Split(content, "\n")
+	maxW := 0
+	for _, l := range lines {
+		if w := lipgloss.Width(l); w > maxW {
+			maxW = w
+		}
+	}
+
+	for i, l := range lines {
+		replaced := strings.ReplaceAll(l, "\x1b[0m", "\x1b[0m"+bgPrefix)
+		replaced = strings.ReplaceAll(replaced, "\x1b[m", "\x1b[m"+bgPrefix)
+		pad := maxW - lipgloss.Width(l)
+		if pad > 0 {
+			replaced += strings.Repeat(" ", pad)
+		}
+		lines[i] = bgPrefix + replaced + "\x1b[0m"
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m Model) renderBody() string {
-	mainPanel := ""
+	return m.renderBodyWithHeight(m.mainPanelHeight())
+}
+
+func (m Model) renderBodyWithHeight(height int) string {
 	if m.loading {
-		mainPanel = lipgloss.NewStyle().
-			Height(m.mainPanelHeight()).
+		return lipgloss.NewStyle().
+			Height(height).
 			Width(m.width-2).
 			Align(lipgloss.Center, lipgloss.Center).
-			Render(m.styles.InfoText.Render("* Fetching data from AWS services..."))
-		return mainPanel
+			Render(m.styles.InfoText.Render(m.spinnerView() + " Fetching data from AWS services..."))
 	}
 
 	switch m.activeTab {
 	case panelS3:
-		mainPanel = m.renderS3Panel()
+		return m.renderS3PanelWithHeight(height)
 	case panelSQS:
-		mainPanel = m.renderSQSPanel()
+		return m.renderSQSPanelWithHeight(height)
 	case panelSNS:
-		mainPanel = m.renderSNSPanel()
+		return m.renderSNSPanelWithHeight(height)
 	case panelSecrets:
-		mainPanel = m.renderSecretsPanel()
+		return m.renderSecretsPanelWithHeight(height)
+	case panelCloudWatch:
+		return m.renderCloudWatchPanelWithHeight(height)
+	case panelEventBridge:
+		return m.renderEventBridgePanelWithHeight(height)
 	case panelConfig:
-		mainPanel = m.renderConfigPanel()
+		return m.renderConfigPanelWithHeight(height)
+	default:
+		return ""
 	}
-
-	return mainPanel
 }
 
 func isRealAWS(cfg *domain.AWSConfig) bool {
@@ -234,6 +304,8 @@ func (m Model) currentModeBadge() string {
 		return badge("VISUAL", tc.Rose)
 	case m.hasActiveFilter():
 		return badge("FILTER", tc.Orange)
+	case m.showServicesModal || m.showSnapshotPathModal:
+		return badge("SETTINGS", tc.Cyan)
 	case m.isModalOpen():
 		return badge("CONFIRM", tc.Warning)
 	default:
@@ -262,35 +334,65 @@ func (m Model) hasActiveFilter() bool {
 
 
 func (m Model) isModalOpen() bool {
-	return m.showS3ConfirmDelete || m.showSqsConfirmDelete || m.showSqsPurgeConfirm ||
-		m.showSqsPurgeAllConfirm || m.showSqsSubDeleteConfirm || m.showSqsSendModal ||
-		m.showSqsRedriveModal || m.showSnsPublishModal || m.showS3CreateModal ||
-		m.showS3CreateFolderModal || m.showS3UploadModal || m.showS3PreviewModal ||
-		m.showS3VersionDeleteConfirm || m.showVersionsModal || m.showSqsCreateModal ||
-		m.showSnsCreateTopicModal || m.showSnsSimpleSubModal || m.showSnsBatchSubModal ||
-		m.showSnsYamlApplyConfirm || m.showSnsYamlImportModal || m.showSqsBatchSubModal ||
-		m.showSnsSubEditModal || m.showSnsConfirmDelete || m.showSecretDeleteConfirm ||
-		m.showSecretRestoreConfirm || m.showSecretPromoteConfirm || m.showSecretClipboardConfirm ||
-		m.showSecretCreateModal || m.showSecretUpdateModal || m.showSecretValueModal ||
-		m.showExportModal || m.showImportModal || m.showSingleExportModal ||
-		m.showSqsMessagesDeleteConfirm || m.showPeekModal || m.showHelpModal ||
-		m.showProfileModal || m.showProfileDeleteConfirm || m.showMultiDeleteConfirm
+	return m.anyModalOpen()
+}
+
+func countHealthyEnabledServices(cfg *domain.AWSConfig, health domain.ServiceHealth) (int, int) {
+	services := domain.DefaultEnabledServices()
+	if cfg != nil && len(cfg.EnabledServices) > 0 {
+		services = domain.NormalizeEnabledServices(cfg.EnabledServices)
+	}
+	up := 0
+	for _, svc := range services {
+		switch svc {
+		case domain.ServiceS3:
+			if health.S3 {
+				up++
+			}
+		case domain.ServiceSQS:
+			if health.SQS {
+				up++
+			}
+		case domain.ServiceSNS:
+			if health.SNS {
+				up++
+			}
+		case domain.ServiceSecrets:
+			if health.Secrets {
+				up++
+			}
+		case domain.ServiceCloudWatch:
+			if health.CloudWatch {
+				up++
+			}
+		case domain.ServiceEventBridge:
+			if health.EventBridge {
+				up++
+			}
+		}
+	}
+	return up, len(services)
 }
 
 func (m Model) renderHeaderStatusBar() string {
+	tc := m.themeColors()
 	if m.statusMsg == "" {
+		if m.errorMsg != "" {
+			cleaned, _ := normalizeAlertMessage(m.errorMsg, ToastError)
+			return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Error)).Bold(true).Render("✗ " + cleaned)
+		}
 		return ""
 	}
-	tc := m.themeColors()
+	cleaned, kind := normalizeAlertMessage(m.statusMsg, ToastInfo)
 	switch {
-	case strings.HasPrefix(m.statusMsg, "✓") || strings.Contains(strings.ToLower(m.statusMsg), "success"):
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Success)).Bold(true).Render(m.statusMsg)
-	case strings.HasPrefix(m.statusMsg, "✗") || strings.Contains(strings.ToLower(m.statusMsg), "error"):
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Error)).Bold(true).Render(m.statusMsg)
-	case strings.HasPrefix(m.statusMsg, "⚠") || strings.Contains(strings.ToLower(m.statusMsg), "warn"):
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Warning)).Bold(true).Render(m.statusMsg)
+	case kind == ToastSuccess || strings.Contains(strings.ToLower(cleaned), "success"):
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Success)).Bold(true).Render("✓ " + cleaned)
+	case kind == ToastError || strings.Contains(strings.ToLower(cleaned), "error"):
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Error)).Bold(true).Render("✗ " + cleaned)
+	case kind == ToastWarning || strings.Contains(strings.ToLower(cleaned), "warn"):
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Warning)).Bold(true).Render("⚠ " + cleaned)
 	default:
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Cyan)).Render(m.statusMsg)
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Cyan)).Render("ℹ " + cleaned)
 	}
 }
 
@@ -349,18 +451,21 @@ func (m Model) renderHeader() string {
 	}
 
 	var styledCtx string
+	profileStyled := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Fg)).Render(profile)
+	atStyled := m.styles.InfoText.Render("@")
+	regionStyled := m.styles.InfoText.Render(" · " + region)
 	if isRealAWS(m.config) {
 		providerStyled := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Warning)).Bold(true).Render(provider)
-		styledCtx = fmt.Sprintf("%s@%s · %s", m.styles.InfoText.Render(profile), providerStyled, m.styles.InfoText.Render(region))
-		if m.config.UseMock {
-			styledCtx += m.styles.InfoText.Render(" (Mock)")
-		}
+		styledCtx = profileStyled + atStyled + providerStyled + regionStyled
+	} else if m.config.UseMock {
+		providerStyled := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Accent)).Bold(true).Render("Mock")
+		styledCtx = profileStyled + atStyled + providerStyled + regionStyled
 	} else {
-		ctxStr := fmt.Sprintf("%s@%s · %s", profile, provider, region)
-		if m.config.UseMock {
-			ctxStr += " (Mock)"
-		}
-		styledCtx = m.styles.InfoText.Render(ctxStr)
+		providerStyled := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Cyan)).Bold(true).Render(provider)
+		styledCtx = profileStyled + atStyled + providerStyled + regionStyled
+	}
+	if m.config.UseMock && isRealAWS(m.config) {
+		styledCtx += m.styles.InfoText.Render(" (Mock)")
 	}
 
 	healthDots := m.renderHealthDots()
@@ -377,8 +482,8 @@ func (m Model) renderHeader() string {
 	rightHeader := ""
 	if m.loading {
 		rightHeader = lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Cyan)).Render(m.spinnerView()+" Loading...") + " "
-	} else if m.statusMsg != "" {
-		rightHeader = m.renderHeaderStatusBar() + " "
+	} else if statusBar := m.renderHeaderStatusBar(); statusBar != "" {
+		rightHeader = statusBar + " "
 	}
 
 	headerLine := renderHeaderBetween(leftSide, rightHeader, m.width)
@@ -401,14 +506,14 @@ func (m Model) renderHealthDots() string {
 	errDot := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Error)).Render("●")
 	unknownDot := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Subtle)).Render("○")
 
-	dot := func(up bool) string {
+	dotAndLabel := func(up bool, name string) string {
 		if !m.healthChecked {
-			return unknownDot
+			return unknownDot + " " + m.styles.InfoText.Render(name)
 		}
 		if up {
-			return okDot
+			return okDot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Fg)).Render(name)
 		}
-		return errDot
+		return errDot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Error)).Render(name)
 	}
 
 	services := m.config.EnabledServices
@@ -416,42 +521,258 @@ func (m Model) renderHealthDots() string {
 		services = domain.DefaultEnabledServices()
 	}
 
-	labelStyle := m.styles.InfoText
+	// Compact summary when many services are active on narrower terminals
+	if len(services) > 4 && m.width > 0 && m.width < 118 {
+		if !m.healthChecked {
+			return unknownDot + " " + m.styles.InfoText.Render(fmt.Sprintf("%d svcs", len(services)))
+		}
+		upCount := 0
+		for _, svc := range services {
+			switch svc {
+			case domain.ServiceS3:
+				if m.serviceHealth.S3 {
+					upCount++
+				}
+			case domain.ServiceSQS:
+				if m.serviceHealth.SQS {
+					upCount++
+				}
+			case domain.ServiceSNS:
+				if m.serviceHealth.SNS {
+					upCount++
+				}
+			case domain.ServiceSecrets:
+				if m.serviceHealth.Secrets {
+					upCount++
+				}
+			case domain.ServiceCloudWatch:
+				if m.serviceHealth.CloudWatch {
+					upCount++
+				}
+			case domain.ServiceEventBridge:
+				if m.serviceHealth.EventBridge {
+					upCount++
+				}
+			}
+		}
+		label := fmt.Sprintf("%d/%d up", upCount, len(services))
+		if upCount == len(services) {
+			return okDot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Fg)).Render(label)
+		}
+		if upCount == 0 {
+			return errDot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Error)).Render(label)
+		}
+		warnDot := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Warning)).Render("●")
+		return warnDot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Warning)).Render(label)
+	}
 
 	var parts []string
 	for _, svc := range services {
 		switch svc {
 		case domain.ServiceS3:
-			parts = append(parts, fmt.Sprintf("%s %s", dot(m.serviceHealth.S3), labelStyle.Render("S3")))
+			parts = append(parts, dotAndLabel(m.serviceHealth.S3, "S3"))
 		case domain.ServiceSQS:
-			parts = append(parts, fmt.Sprintf("%s %s", dot(m.serviceHealth.SQS), labelStyle.Render("SQS")))
+			parts = append(parts, dotAndLabel(m.serviceHealth.SQS, "SQS"))
 		case domain.ServiceSNS:
-			parts = append(parts, fmt.Sprintf("%s %s", dot(m.serviceHealth.SNS), labelStyle.Render("SNS")))
+			parts = append(parts, dotAndLabel(m.serviceHealth.SNS, "SNS"))
 		case domain.ServiceSecrets:
-			parts = append(parts, fmt.Sprintf("%s %s", dot(m.serviceHealth.Secrets), labelStyle.Render("Secrets")))
+			parts = append(parts, dotAndLabel(m.serviceHealth.Secrets, "Secrets"))
+		case domain.ServiceCloudWatch:
+			parts = append(parts, dotAndLabel(m.serviceHealth.CloudWatch, "CW"))
+		case domain.ServiceEventBridge:
+			parts = append(parts, dotAndLabel(m.serviceHealth.EventBridge, "EB"))
 		}
 	}
 
 	return strings.Join(parts, "  ")
 }
 
-func (m Model) renderTabBar() string {
+type tabBarSlot struct {
+	panel    activePanel
+	rendered string
+	startX   int
+	endX     int
+}
+
+type tabBarLayout struct {
+	slots       []tabBarSlot
+	hasLeft     bool
+	hasRight    bool
+	leftCount   int
+	rightCount  int
+	leftStartX  int
+	leftEndX    int
+	rightStartX int
+	rightEndX   int
+}
+
+func (m Model) renderTabPill(panel activePanel, label string) string {
+	if m.activeTab == panel {
+		return m.activeTabStyle(panel).Render(label)
+	}
+	return m.styles.InactiveTab.Render(label)
+}
+
+func (m Model) computeTabBarLayout() tabBarLayout {
 	visible := m.visiblePanels()
-	renderedTabs := make([]string, 0, len(visible))
-	for i, panel := range visible {
-		tab := m.tabLabel(panel, i+1)
-		if m.activeTab == panel {
-			renderedTabs = append(renderedTabs, m.activeTabStyle(panel).Render(tab))
-		} else {
-			renderedTabs = append(renderedTabs, m.styles.InactiveTab.Render(tab))
+	if len(visible) == 0 {
+		return tabBarLayout{}
+	}
+
+	avail := m.width - 2
+	if avail < 20 {
+		avail = 20
+	}
+
+	// Step 1: Try full labels on a single line.
+	fullPills := make([]string, len(visible))
+	fullTotal := 0
+	for i, p := range visible {
+		fullPills[i] = m.renderTabPill(p, m.tabLabel(p, i+1))
+		fullTotal += lipgloss.Width(fullPills[i])
+	}
+	if fullTotal <= avail {
+		pos := 1
+		slots := make([]tabBarSlot, len(visible))
+		for i, p := range visible {
+			w := lipgloss.Width(fullPills[i])
+			slots[i] = tabBarSlot{panel: p, rendered: fullPills[i], startX: pos, endX: pos + w}
+			pos += w
+		}
+		return tabBarLayout{slots: slots}
+	}
+
+	// Step 2: Try compact labels on a single line.
+	compactPills := make([]string, len(visible))
+	compactWidths := make([]int, len(visible))
+	compactTotal := 0
+	for i, p := range visible {
+		compactPills[i] = m.renderTabPill(p, m.compactTabLabel(p, i+1))
+		w := lipgloss.Width(compactPills[i])
+		compactWidths[i] = w
+		compactTotal += w
+	}
+	if compactTotal <= avail {
+		pos := 1
+		slots := make([]tabBarSlot, len(visible))
+		for i, p := range visible {
+			w := compactWidths[i]
+			slots[i] = tabBarSlot{panel: p, rendered: compactPills[i], startX: pos, endX: pos + w}
+			pos += w
+		}
+		return tabBarLayout{slots: slots}
+	}
+
+	// Step 3: Single-line sliding window centered around the active tab with ‹N / N› overflow indicators.
+	activeIdx := 0
+	for i, p := range visible {
+		if p == m.activeTab {
+			activeIdx = i
+			break
 		}
 	}
 
-	return m.renderPillRows(m.width-4, renderedTabs...)
+	start, end := activeIdx, activeIdx
+	used := compactWidths[activeIdx]
+
+	indicatorWidth := func(count int) int {
+		if count <= 0 {
+			return 0
+		}
+		// "‹N " or " N›" -> 2 chars + digits + 1 space
+		if count >= 10 {
+			return 5
+		}
+		return 4
+	}
+
+	for {
+		expanded := false
+		if end+1 < len(visible) {
+			nextRight := len(visible) - 1 - (end + 1)
+			needed := used + compactWidths[end+1] + indicatorWidth(start) + indicatorWidth(nextRight)
+			if needed <= avail {
+				end++
+				used += compactWidths[end]
+				expanded = true
+			}
+		}
+		if start-1 >= 0 {
+			nextLeft := start - 1
+			needed := used + compactWidths[start-1] + indicatorWidth(nextLeft) + indicatorWidth(len(visible)-1-end)
+			if needed <= avail {
+				start--
+				used += compactWidths[start]
+				expanded = true
+			}
+		}
+		if !expanded {
+			break
+		}
+	}
+
+	layout := tabBarLayout{
+		hasLeft:    start > 0,
+		hasRight:   end < len(visible)-1,
+		leftCount:  start,
+		rightCount: len(visible) - 1 - end,
+	}
+
+	pos := 1
+	if layout.hasLeft {
+		w := indicatorWidth(layout.leftCount)
+		layout.leftStartX = pos
+		layout.leftEndX = pos + w
+		pos += w
+	}
+	for i := start; i <= end; i++ {
+		w := compactWidths[i]
+		layout.slots = append(layout.slots, tabBarSlot{
+			panel:    visible[i],
+			rendered: compactPills[i],
+			startX:   pos,
+			endX:     pos + w,
+		})
+		pos += w
+	}
+	if layout.hasRight {
+		w := indicatorWidth(layout.rightCount)
+		layout.rightStartX = pos
+		layout.rightEndX = pos + w
+	}
+
+	return layout
+}
+
+func (m Model) renderTabBar() string {
+	layout := m.computeTabBarLayout()
+	tc := m.themeColors()
+	arrowStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Cyan)).Bold(true)
+
+	var b strings.Builder
+	b.WriteString(" ")
+	if layout.hasLeft {
+		b.WriteString(arrowStyle.Render(fmt.Sprintf("‹%d ", layout.leftCount)))
+	}
+	for _, slot := range layout.slots {
+		b.WriteString(slot.rendered)
+	}
+	if layout.hasRight {
+		b.WriteString(arrowStyle.Render(fmt.Sprintf(" %d›", layout.rightCount)))
+	}
+
+	line := b.String()
+	if layout.hasLeft || layout.hasRight {
+		hint := m.styles.InfoText.Render("[ ] tabs")
+		rem := m.width - lipgloss.Width(line) - lipgloss.Width(hint) - 1
+		if rem >= 2 {
+			line += strings.Repeat(" ", rem) + hint
+		}
+	}
+	return line
 }
 
 func (m Model) renderFooter() string {
-	sep := m.styles.InfoText.Render(" • ")
 	var primary []string
 
 	switch m.activeTab {
@@ -460,18 +781,19 @@ func (m Model) renderFooter() string {
 			primary = []string{
 				m.footerItem("jk", "nav"),
 				m.footerItem("enter", "open"),
-				m.footerItem("u", "upload"),
 				m.footerItem("c", "create"),
+				m.footerItem("u", "upload"),
+				m.footerItem("d", "delete"),
 				m.footerItem("/", "search"),
 			}
 		} else {
 			primary = []string{
 				m.footerItem("jk", "nav"),
 				m.footerItem("enter", "open"),
-				m.footerItem("w", "download"),
 				m.footerItem("v", "preview"),
+				m.footerItem("w", "download"),
 				m.footerItem("u", "upload"),
-				m.footerItem("/", "search"),
+				m.footerItem("d", "delete"),
 				m.footerItem("esc", "back"),
 			}
 		}
@@ -480,8 +802,10 @@ func (m Model) renderFooter() string {
 			primary = []string{
 				m.footerItem("jk", "nav"),
 				m.footerItem("enter", "inspect"),
+				m.footerItem("v", "peek"),
 				m.footerItem("s", "send"),
 				m.footerItem("c", "create"),
+				m.footerItem("m", "purge"),
 				m.footerItem("l", "routes"),
 				m.footerItem("/", "search"),
 			}
@@ -500,6 +824,7 @@ func (m Model) renderFooter() string {
 				m.footerItem("enter", "inspect"),
 				m.footerItem("s", "publish"),
 				m.footerItem("c", "create"),
+				m.footerItem("i", "yaml"),
 				m.footerItem("l", "routes"),
 				m.footerItem("/", "search"),
 			}
@@ -507,7 +832,9 @@ func (m Model) renderFooter() string {
 			primary = []string{
 				m.footerItem("jk", "nav routes"),
 				m.footerItem("c", "link"),
+				m.footerItem("e", "filter"),
 				m.footerItem("b", "batch"),
+				m.footerItem("d", "unlink"),
 				m.footerItem("esc", "back"),
 			}
 		}
@@ -515,34 +842,88 @@ func (m Model) renderFooter() string {
 		if m.secretsFocus == focusSecrets {
 			primary = []string{
 				m.footerItem("jk", "nav"),
-				m.footerItem("enter", "inspect"),
-				m.footerItem("v", "reveal"),
+				m.footerItem("enter/v", "inspect"),
 				m.footerItem("u", "update"),
 				m.footerItem("c", "create"),
+				m.footerItem("S", "snapshot"),
+				m.footerItem("x", ".env"),
+				m.footerItem("d", "delete"),
 				m.footerItem("/", "search"),
 			}
 		} else {
 			primary = []string{
 				m.footerItem("jk", "nav versions"),
+				m.footerItem("enter/v", "inspect"),
 				m.footerItem("r", "make current"),
+				m.footerItem("S", "snapshot"),
 				m.footerItem("esc", "back"),
+			}
+		}
+	case panelCloudWatch:
+		if m.cwFocus == focusCWGroups {
+			primary = []string{
+				m.footerItem("jk", "nav"),
+				m.footerItem("enter/l", "streams"),
+				m.footerItem("c", "create"),
+				m.footerItem("d", "delete"),
+				m.footerItem("r", "refresh"),
+			}
+		} else {
+			primary = []string{
+				m.footerItem("jk", "nav streams"),
+				m.footerItem("enter", "events"),
+				m.footerItem("esc/h", "back"),
+			}
+		}
+	case panelEventBridge:
+		if m.ebFocus == focusEBBuses {
+			primary = []string{
+				m.footerItem("jk", "nav"),
+				m.footerItem("s", "put event"),
+				m.footerItem("c", "create bus"),
+				m.footerItem("d", "delete"),
+				m.footerItem("l", "rules"),
+				m.footerItem("r", "refresh"),
+			}
+		} else {
+			primary = []string{
+				m.footerItem("jk", "nav rules"),
+				m.footerItem("s", "put event"),
+				m.footerItem("esc/h", "back"),
 			}
 		}
 	case panelConfig:
 		if m.settingsEditMode {
 			primary = []string{
+				m.footerItem("enter", "save"),
 				m.footerItem("tab", "next field"),
-				m.footerItem("enter", "done"),
+				m.footerItem("shift+tab", "prev field"),
 				m.footerItem("esc", "cancel"),
 			}
-		} else {
+		} else if m.settingsFocus == focusSettingsActions {
 			primary = []string{
 				m.footerItem("jk", "nav"),
-				m.footerItem("enter", "edit"),
+				m.footerItem("enter", "run"),
+				m.footerItem("tab/hl", "panel"),
+				m.footerItem("t", "test"),
 				m.footerItem("s", "save"),
-				m.footerItem("E", "export"),
-				m.footerItem("L", "load"),
-				m.footerItem("p", "profiles"),
+				m.footerItem("P", "preset"),
+			}
+		} else {
+			enterLabel := "edit"
+			switch m.focusedInput {
+			case settingsFieldUseMock:
+				enterLabel = "toggle"
+			case settingsFieldSnapshotPath, settingsFieldEnabledServices:
+				enterLabel = "select"
+			}
+			primary = []string{
+				m.footerItem("jk", "nav"),
+				m.footerItem("enter", enterLabel),
+				m.footerItem("tab/hl", "panel"),
+				m.footerItem("s", "save"),
+				m.footerItem("t", "test"),
+				m.footerItem("P", "preset"),
 			}
 		}
 	}
@@ -556,13 +937,21 @@ func (m Model) renderFooter() string {
 		}
 	}
 
-	primary = append(primary, m.footerItem("o", "logs"))
-	primary = append(primary, m.footerItem("ctrl+p", "commands"))
-	primary = append(primary, m.footerItem("T", "next theme"))
+	inSettingsEdit := m.activeTab == panelConfig && m.settingsEditMode
+	if !inSettingsEdit && !m.multiSelectActive {
+		primary = append(primary, m.footerItem("o", "logs"))
+		primary = append(primary, m.footerItem("ctrl+p", "commands"))
+		if m.activeTab != panelConfig {
+			primary = append(primary, m.footerItem("T", "next theme"))
+		}
+	}
 	tc := m.themeColors()
+	bg := lipgloss.Color(tc.Surface)
+	sep := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Border)).Render(" · ")
 	version := lipgloss.NewStyle().
+		Background(bg).
 		Foreground(lipgloss.Color(tc.Subtle)).
-		Render(fmt.Sprintf("MonoStack %s", Version))
+		Render(fmt.Sprintf("MonoStack %s ", Version))
 
 	contentWidth := m.width - 2
 	if contentWidth < 10 {
@@ -570,39 +959,61 @@ func (m Model) renderFooter() string {
 	}
 
 	help := m.footerItem("?", "help")
+	pinned := help
+	if m.activeTab == panelConfig && !inSettingsEdit && !m.multiSelectActive {
+		snapShortcuts := m.footerItem("E", "save snap") + sep + m.footerItem("L", "load snap")
+		if lipgloss.Width(snapShortcuts)+lipgloss.Width(sep)+lipgloss.Width(help) <= contentWidth-lipgloss.Width(version)-1 {
+			pinned = snapShortcuts + sep + help
+		}
+	}
+	if inSettingsEdit {
+		rendered := strings.Join(primary, sep)
+		maxLeftWidth := contentWidth - lipgloss.Width(version) - 1
+		for len(primary) > 1 && lipgloss.Width(rendered) > maxLeftWidth {
+			primary = primary[:len(primary)-1]
+			rendered = strings.Join(primary, sep)
+		}
+		padSpace := lipgloss.NewStyle().Background(bg).Render(" ")
+		spacerLen := m.width - 1 - lipgloss.Width(rendered) - lipgloss.Width(version)
+		if spacerLen < 1 {
+			spacerLen = 1
+		}
+		spacer := lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", spacerLen))
+		return padSpace + rendered + spacer + version
+	}
+
 	rendered := strings.Join(primary, sep)
 	maxLeftWidth := contentWidth - lipgloss.Width(version) - 1
-	if maxLeftWidth < lipgloss.Width(help) {
-		maxLeftWidth = lipgloss.Width(help)
+	if maxLeftWidth < lipgloss.Width(pinned) {
+		maxLeftWidth = lipgloss.Width(pinned)
 	}
-	for len(primary) > 0 && lipgloss.Width(rendered)+lipgloss.Width(sep)+lipgloss.Width(help) > maxLeftWidth {
+	for len(primary) > 0 && lipgloss.Width(rendered)+lipgloss.Width(sep)+lipgloss.Width(pinned) > maxLeftWidth {
 		primary = primary[:len(primary)-1]
 		rendered = strings.Join(primary, sep)
 	}
 
-	left := help
+	left := pinned
 	if rendered != "" {
-		left = rendered + sep + help
+		left = rendered + sep + pinned
 	}
 
-	spacerLen := contentWidth - lipgloss.Width(left) - lipgloss.Width(version)
-	if spacerLen < 0 {
-		spacerLen = 0
+	padSpace := lipgloss.NewStyle().Background(bg).Render(" ")
+	spacerLen := m.width - 1 - lipgloss.Width(left) - lipgloss.Width(version)
+	if spacerLen < 1 {
+		spacerLen = 1
 	}
-	spacer := strings.Repeat(" ", spacerLen)
+	spacer := lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", spacerLen))
 
-	footerText := " " + left + spacer + version
-	if footerWidth := lipgloss.Width(footerText); footerWidth < contentWidth+1 {
-		footerText += strings.Repeat(" ", contentWidth+1-footerWidth)
-	}
-
-	return m.styles.Footer.Padding(0, 0).Render(footerText)
+	return padSpace + left + spacer + version
 }
 
 func (m Model) footerItem(k, action string) string {
-	footerKey := m.styles.FooterKey.Render(k)
-	footerAction := m.styles.FooterAction.Render(action)
-	return footerKey + " " + footerAction
+	tc := m.themeColors()
+	bg := lipgloss.Color(tc.Surface)
+	footerKey := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Cyan)).Bold(true).Render(k)
+	space := lipgloss.NewStyle().Background(bg).Render(" ")
+	footerAction := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Fg)).Render(action)
+	return footerKey + space + footerAction
 }
 
 func (m Model) mainPanelHeight() int {
@@ -616,9 +1027,9 @@ func (m Model) mainPanelHeight() int {
 func (m Model) activeTabStyle(panel activePanel) lipgloss.Style {
 	tc := m.themeColors()
 	return lipgloss.NewStyle().
+		Background(lipgloss.Color(tc.Raised)).
 		Foreground(lipgloss.Color(tc.Cyan)).
 		Bold(true).
-		Underline(true).
 		Padding(0, 1).
-		MarginRight(2)
+		MarginRight(1)
 }

@@ -6,11 +6,9 @@ Current release: [0.1.6](https://github.com/joaooliveiratech/monostack)
 
 | Key | Action |
 |-----|--------|
-| `1` | S3 Explorer tab |
-| `2` | SQS Queues tab |
-| `3` | SNS Topics tab |
-| `4` | Secrets Manager tab |
-| `5` | Settings tab |
+| `1`–`9` | Switch directly to visible tab 1–9 |
+| `0` | Jump directly to Settings tab |
+| `[` / `]` | Cycle previous / next enabled tab |
 | `j` / `↓` | Move cursor down |
 | `k` / `↑` | Move cursor up |
 | `←` / `h` | Switch to left panel |
@@ -27,7 +25,7 @@ Current release: [0.1.6](https://github.com/joaooliveiratech/monostack)
 | `y` | Copy selected text |
 | `Ctrl+Y` | Copy selected resource ARN |
 | `e` | Export selected resource snapshot |
-| `T` | Cycle Midnight, Nord, Ember, and Light themes |
+| `T` | Cycle themes |
 | `esc` | Back / Cancel / Close |
 
 ## S3 Explorer
@@ -79,10 +77,12 @@ Current release: [0.1.6](https://github.com/joaooliveiratech/monostack)
 
 | Key | Action |
 |-----|--------|
-| `Enter` / `v` | Reveal/Inspect selected secret value |
+| `Enter` / `v` | Inspect selected secret (Key-Value table for JSON, `Tab` for raw, `m` mask/unmask) |
 | `l` / `→` | Switch focus to versions list |
 | `c` | Create secret |
 | `u` | Update secret value |
+| `S` | Save/sync secrets configuration to configured Snapshot Path |
+| `x` | Export selected secret as `.env` (`~/Downloads/monostack/`) |
 | `R` | Recover/Restore deleted secret |
 | `d` | Delete secret |
 
@@ -94,15 +94,40 @@ Current release: [0.1.6](https://github.com/joaooliveiratech/monostack)
 | `r` | Promote selected version |
 | `h` / `←` / `Esc` | Switch focus back to secrets list |
 
+## CloudWatch Logs (optional service)
+
+| Key | Action |
+|-----|--------|
+| `Enter` / `l` / `→` | Open streams for selected log group / view log events |
+| `c` | Create log group |
+| `d` | Delete log group (confirmation required) |
+| `r` | Refresh log groups |
+
+## EventBridge (optional service)
+
+| Key | Action |
+|-----|--------|
+| `l` / `→` / `Tab` | Switch between Event Buses and Rules & Targets |
+| `s` | Put test event (`Source`, `Detail-Type`, JSON `Detail`) |
+| `c` | Create event bus |
+| `d` | Delete custom event bus (confirmation required) |
+| `r` | Refresh buses & rules |
+
 ## Settings
 
 | Key | Action |
 |-----|--------|
-| `Enter` | Edit selected field |
-| `Esc` | Stop editing |
-| `Tab` | Next field |
-| `Shift+Tab` | Previous field |
-| `s` | Save profile |
+| `Tab` / `h` / `l` / `←` / `→` | Switch between Settings fields and Status/Actions panel |
+| `j` / `k` / `↑` / `↓` | Navigate fields or Quick Actions |
+| `Enter` | Edit field, toggle Mock Mode, open Snapshot Path picker, open Services checklist, or run Quick Action |
+| `Space` | Toggle Mock Mode, open Services/Snapshot modal, or run Quick Action |
+| `Esc` | Cancel editing or return focus to fields panel |
+| `Tab` / `Shift+Tab` (editing) | Cycle between text input fields |
+| `s` | Save settings |
+| `t` | Test connection |
+| `P` | Cycle provider preset |
+| `p` | Manage profiles |
+| `T` | Switch theme |
 
 ## Profile Actions
 

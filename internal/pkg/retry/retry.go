@@ -2,6 +2,7 @@ package retry
 
 import (
 	"context"
+	"errors"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -57,10 +58,12 @@ func Do(ctx context.Context, cfg Config, fn func() error) error {
 				sleepDuration = wait
 			}
 
+			timer := time.NewTimer(sleepDuration)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return ctx.Err()
-			case <-time.After(sleepDuration):
+			case <-timer.C:
 			}
 
 			wait = time.Duration(math.Min(float64(wait)*cfg.Multiplier, float64(cfg.MaxWait)))
@@ -84,17 +87,15 @@ func isRetryable(err error) bool {
 	if isTimeout(msg) || isConnectionRefused(msg) || isThrottling(msg) || isServerError(msg) {
 		return true
 	}
-	if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
 	return false
 }
 
 func ctxError(err error) bool {
-	if err == context.Canceled || err == context.DeadlineExceeded {
-		return true
-	}
-	return false
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func isTimeout(msg string) bool {

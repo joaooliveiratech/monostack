@@ -64,24 +64,34 @@ func (a *SNSAdapter) ListTopics(ctx context.Context, cfg *domain.AWSConfig) ([]d
 	if err != nil {
 		return nil, fmt.Errorf("failed to get SNS client: %w", err)
 	}
-	var out *sns.ListTopicsOutput
-	err = retry.Do(ctx, retry.DefaultConfig, func() error {
-		var innerErr error
-		out, innerErr = client.ListTopics(ctx, &sns.ListTopicsInput{})
-		return innerErr
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list SNS topics: %w", err)
-	}
-
 	var topics []domain.SNSTopic
-	for _, t := range out.Topics {
-		arn := aws.ToString(t.TopicArn)
-		name := arn[strings.LastIndex(arn, ":")+1:]
-		topics = append(topics, domain.SNSTopic{
-			ARN:  arn,
-			Name: name,
+	var nextToken *string
+	for {
+		var out *sns.ListTopicsOutput
+		err = retry.Do(ctx, retry.DefaultConfig, func() error {
+			var innerErr error
+			out, innerErr = client.ListTopics(ctx, &sns.ListTopicsInput{
+				NextToken: nextToken,
+			})
+			return innerErr
 		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to list SNS topics: %w", err)
+		}
+
+		for _, t := range out.Topics {
+			arn := aws.ToString(t.TopicArn)
+			name := arn[strings.LastIndex(arn, ":")+1:]
+			topics = append(topics, domain.SNSTopic{
+				ARN:  arn,
+				Name: name,
+			})
+		}
+
+		if out.NextToken == nil || *out.NextToken == "" {
+			break
+		}
+		nextToken = out.NextToken
 	}
 	return topics, nil
 }
@@ -145,26 +155,35 @@ func (a *SNSAdapter) ListSubscriptions(ctx context.Context, cfg *domain.AWSConfi
 	if err != nil {
 		return nil, fmt.Errorf("failed to get SNS client: %w", err)
 	}
-	var out *sns.ListSubscriptionsByTopicOutput
-	err = retry.Do(ctx, retry.DefaultConfig, func() error {
-		var innerErr error
-		out, innerErr = client.ListSubscriptionsByTopic(ctx, &sns.ListSubscriptionsByTopicInput{
-			TopicArn: aws.String(topicARN),
+	var subs []domain.SNSSubscription
+	var nextToken *string
+	for {
+		var out *sns.ListSubscriptionsByTopicOutput
+		err = retry.Do(ctx, retry.DefaultConfig, func() error {
+			var innerErr error
+			out, innerErr = client.ListSubscriptionsByTopic(ctx, &sns.ListSubscriptionsByTopicInput{
+				TopicArn:  aws.String(topicARN),
+				NextToken: nextToken,
+			})
+			return innerErr
 		})
-		return innerErr
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list subscriptions for topic %s: %w", topicARN, err)
-	}
-
-	subs := make([]domain.SNSSubscription, len(out.Subscriptions))
-	for i, s := range out.Subscriptions {
-		subs[i] = domain.SNSSubscription{
-			ARN:      aws.ToString(s.SubscriptionArn),
-			TopicARN: aws.ToString(s.TopicArn),
-			Protocol: aws.ToString(s.Protocol),
-			Endpoint: aws.ToString(s.Endpoint),
+		if err != nil {
+			return nil, fmt.Errorf("failed to list subscriptions for topic %s: %w", topicARN, err)
 		}
+
+		for _, s := range out.Subscriptions {
+			subs = append(subs, domain.SNSSubscription{
+				ARN:      aws.ToString(s.SubscriptionArn),
+				TopicARN: aws.ToString(s.TopicArn),
+				Protocol: aws.ToString(s.Protocol),
+				Endpoint: aws.ToString(s.Endpoint),
+			})
+		}
+
+		if out.NextToken == nil || *out.NextToken == "" {
+			break
+		}
+		nextToken = out.NextToken
 	}
 
 	a.enrichSubscriptionAttributes(ctx, client, subs)
@@ -175,26 +194,31 @@ func (a *SNSAdapter) enrichSubscriptionAttributes(ctx context.Context, client *s
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for i := range subs {
-		if subs[i].ARN == "" {
+		arn := strings.TrimSpace(subs[i].ARN)
+		if arn == "" || strings.EqualFold(arn, "PendingConfirmation") || strings.EqualFold(arn, "Deleted") {
 			continue
 		}
 		wg.Add(1)
-		go func(idx int) {
+		go func(idx int, subARN string) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
 			var attrs *sns.GetSubscriptionAttributesOutput
 			attrErr := retry.Do(ctx, retry.DefaultConfig, func() error {
 				var innerErr error
 				attrs, innerErr = client.GetSubscriptionAttributes(ctx, &sns.GetSubscriptionAttributesInput{
-					SubscriptionArn: aws.String(subs[idx].ARN),
+					SubscriptionArn: aws.String(subARN),
 				})
 				return innerErr
 			})
-			if attrErr == nil {
+			if attrErr == nil && attrs != nil {
 				subs[idx] = parseSubscriptionAttributes(subs[idx], attrs.Attributes)
 			}
-		}(i)
+		}(i, arn)
 	}
 	wg.Wait()
 }

@@ -165,7 +165,7 @@ func (uc *SnapshotUseCase) ExportSecret(ctx context.Context, cfg *domain.AWSConf
 	}
 
 	for _, secret := range secrets {
-		if secret.ARN != secretID {
+		if secret.ARN != secretID && secret.Name != secretID {
 			continue
 		}
 		secretSnapshot := domain.SecretSnapshot{
@@ -191,6 +191,109 @@ func (uc *SnapshotUseCase) ExportSecret(ctx context.Context, cfg *domain.AWSConf
 
 func (uc *SnapshotUseCase) ExportSingleResourceToPath(ctx context.Context, rawPath string, cfg *domain.AWSConfig, snapshot *domain.AppProfile) (string, error) {
 	return uc.writeSnapshot(ctx, rawPath, cfg, snapshot)
+}
+
+// SyncSecretsToSnapshot updates (or creates) the snapshot file at rawPath (or the configured
+// SnapshotPath) with the current Secrets Manager state while preserving existing S3/SQS/SNS data.
+func (uc *SnapshotUseCase) SyncSecretsToSnapshot(ctx context.Context, rawPath string) (string, int, error) {
+	cfg, err := uc.config.GetConfig()
+	if err != nil {
+		return "", 0, err
+	}
+
+	targetPath, err := resolveSnapshotTarget(rawPath, cfg)
+	if err != nil {
+		return "", 0, err
+	}
+
+	var snapshot *domain.AppProfile
+	if existingData, readErr := readSnapshotFile(targetPath); readErr == nil {
+		var parsed domain.AppProfile
+		if unmarshalErr := yaml.Unmarshal(existingData, &parsed); unmarshalErr == nil {
+			snapshot = &parsed
+		}
+	}
+
+	if snapshot == nil {
+		snapshot = &domain.AppProfile{
+			Version: 2,
+			Config:  redactedConfig(cfg),
+		}
+		if subs, subErr := uc.config.LoadSubscriptions(); subErr == nil {
+			snapshot.Subscriptions = subs
+		}
+	} else {
+		if snapshot.Version == 0 {
+			snapshot.Version = 2
+		}
+		if snapshot.Config == nil {
+			snapshot.Config = redactedConfig(cfg)
+		}
+	}
+
+	snapshot.Secrets = nil
+	if err := uc.collectSecretsSnapshot(ctx, cfg, snapshot); err != nil {
+		return "", 0, err
+	}
+
+	writtenPath, err := uc.writeSnapshot(ctx, targetPath, cfg, snapshot)
+	if err != nil {
+		return "", 0, err
+	}
+	return writtenPath, len(snapshot.Secrets), nil
+}
+
+// AutoRestoreIfClean checks if the local stack has zero resources across core services
+// (S3, SQS, SNS, Secrets) and, if a snapshot file exists at rawPath (or the configured
+// SnapshotPath), automatically restores it. Real AWS Cloud endpoints are never auto-restored.
+func (uc *SnapshotUseCase) AutoRestoreIfClean(ctx context.Context, rawPath string) (string, bool, error) {
+	if uc == nil || uc.config == nil || uc.aws == nil {
+		return "", false, nil
+	}
+	cfg, err := uc.config.GetConfig()
+	if err != nil || cfg == nil {
+		return "", false, nil
+	}
+
+	// Safety guard: never auto-restore onto real AWS Cloud.
+	if !cfg.UseMock {
+		endpoint := strings.ToLower(strings.TrimSpace(cfg.EndpointURL))
+		if endpoint == "" || strings.Contains(endpoint, "amazonaws.com") || strings.EqualFold(strings.TrimSpace(cfg.ServiceName), "AWS") {
+			return "", false, nil
+		}
+	}
+
+	targetPath, err := resolveSnapshotTarget(rawPath, cfg)
+	if err != nil || strings.TrimSpace(targetPath) == "" {
+		return "", false, nil
+	}
+	info, statErr := os.Stat(targetPath)
+	if statErr != nil || info.IsDir() || info.Size() == 0 {
+		return "", false, nil
+	}
+
+	// Check whether the environment is clean (zero resources across core services).
+	buckets, err := uc.aws.ListS3Buckets(ctx, cfg)
+	if err != nil || len(buckets) > 0 {
+		return "", false, nil
+	}
+	queues, err := uc.aws.ListSQSQueues(ctx, cfg)
+	if err != nil || len(queues) > 0 {
+		return "", false, nil
+	}
+	topics, err := uc.aws.ListSNSTopics(ctx, cfg)
+	if err != nil || len(topics) > 0 {
+		return "", false, nil
+	}
+	secrets, err := uc.aws.ListSecrets(ctx, cfg)
+	if err != nil || len(secrets) > 0 {
+		return "", false, nil
+	}
+
+	if _, err := uc.Import(ctx, targetPath); err != nil {
+		return "", false, err
+	}
+	return targetPath, true, nil
 }
 
 func (uc *SnapshotUseCase) writeSnapshot(ctx context.Context, rawPath string, cfg *domain.AWSConfig, snapshot *domain.AppProfile) (string, error) {
@@ -283,10 +386,15 @@ func redactedConfig(cfg *domain.AWSConfig) *domain.AWSConfig {
 		return nil
 	}
 	cloned := *cfg
-	cloned.SecretAccessKey = ""
 	cloned.AccessKeyID = ""
+	cloned.SecretAccessKey = ""
+	cloned.SessionToken = ""
+	cloned.AccessKeyIDEnc = ""
+	cloned.SecretAccessKeyEnc = ""
+	cloned.SessionTokenEnc = ""
 	cloned.PanelRatios = nil
 	cloned.SnapshotPath = ""
+	cloned.Profiles = nil
 	return &cloned
 }
 
@@ -550,21 +658,28 @@ func (uc *SnapshotUseCase) applySecretsSnapshot(ctx context.Context, cfg *domain
 		return err
 	}
 
-	existingByName := make(map[string]struct{}, len(existingSecrets))
+	existingByName := make(map[string]domain.Secret, len(existingSecrets))
 	for _, s := range existingSecrets {
-		existingByName[s.Name] = struct{}{}
+		existingByName[s.Name] = s
 	}
 
 	for _, s := range secrets {
-		if _, ok := existingByName[s.Name]; ok {
-			continue
-		}
 		secretValue := s.SecretString
 		if secretValue == "" && s.SecretBinaryB64 != "" {
 			secretValue = s.SecretBinaryB64
 		}
 		if secretValue == "" {
 			secretValue = "placeholder-value"
+		}
+		if existing, ok := existingByName[s.Name]; ok {
+			targetID := existing.ARN
+			if targetID == "" {
+				targetID = s.Name
+			}
+			if _, err := uc.aws.UpdateSecretValue(ctx, cfg, targetID, secretValue, s.Description); err != nil {
+				return fmt.Errorf("failed to update existing secret %q: %w", s.Name, err)
+			}
+			continue
 		}
 		if _, err := uc.aws.CreateSecret(ctx, cfg, s.Name, secretValue, s.Description); err != nil {
 			return fmt.Errorf("failed to recreate secret %q: %w", s.Name, err)
@@ -594,8 +709,8 @@ func (uc *SnapshotUseCase) applySQSSnapshot(ctx context.Context, cfg *domain.AWS
 				ARN:        existing.ARN,
 				Attributes: queue.Attributes,
 			}
-			if len(queue.Attributes) > 0 {
-				if err := uc.aws.SetSQSQueueAttributes(ctx, cfg, existing.URL, queue.Attributes); err != nil {
+			if writable := filterWritableSQSAttributes(queue.Attributes); len(writable) > 0 {
+				if err := uc.aws.SetSQSQueueAttributes(ctx, cfg, existing.URL, writable); err != nil {
 					return nil, err
 				}
 			}
@@ -617,14 +732,43 @@ func (uc *SnapshotUseCase) applySQSSnapshot(ctx context.Context, cfg *domain.AWS
 			Attributes: queue.Attributes,
 		}
 
-		if len(queue.Attributes) > 0 {
-			if err := uc.aws.SetSQSQueueAttributes(ctx, cfg, queueURL, queue.Attributes); err != nil {
+		if writable := filterWritableSQSAttributes(queue.Attributes); len(writable) > 0 {
+			if err := uc.aws.SetSQSQueueAttributes(ctx, cfg, queueURL, writable); err != nil {
 				return nil, err
 			}
 		}
 	}
 
 	return resolved, nil
+}
+
+func filterWritableSQSAttributes(attrs map[string]string) map[string]string {
+	if len(attrs) == 0 {
+		return nil
+	}
+	writableKeys := map[string]struct{}{
+		"DelaySeconds":                  {},
+		"MaximumMessageSize":            {},
+		"MessageRetentionPeriod":        {},
+		"Policy":                        {},
+		"ReceiveMessageWaitTimeSeconds": {},
+		"RedrivePolicy":                 {},
+		"RedriveAllowPolicy":            {},
+		"VisibilityTimeout":             {},
+		"KmsMasterKeyId":                {},
+		"KmsDataKeyReusePeriodSeconds":  {},
+		"SqsManagedSseEnabled":          {},
+		"ContentBasedDeduplication":     {},
+		"DeduplicationScope":            {},
+		"FifoThroughputLimit":           {},
+	}
+	filtered := make(map[string]string, len(attrs))
+	for k, v := range attrs {
+		if _, ok := writableKeys[k]; ok && v != "" {
+			filtered[k] = v
+		}
+	}
+	return filtered
 }
 
 func (uc *SnapshotUseCase) applySNSTopics(ctx context.Context, cfg *domain.AWSConfig, topics []domain.SNSTopicSnapshot) (map[string]string, error) {

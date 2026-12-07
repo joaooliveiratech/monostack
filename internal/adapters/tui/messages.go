@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/joaooliveiratech/monostack/internal/domain"
@@ -13,6 +15,22 @@ type healthCheckMsg struct {
 
 type healthCheckAllMsg struct {
 	Health domain.ServiceHealth
+}
+
+type connectionTestResultMsg struct {
+	Health   domain.ServiceHealth
+	Latency  time.Duration
+	Provider string
+	Endpoint string
+	Err      string
+}
+
+type multiDeleteCompletedMsg struct {
+	Kind    multiDeleteKind
+	Bucket  string
+	Deleted int
+	Failed  int
+	Logs    []CommandLogEntry
 }
 
 type configLoadedMsg struct {
@@ -218,6 +236,24 @@ type profileImportedMsg struct {
 	Config    *domain.AWSConfig
 	SubsCount int
 	Path      string
+}
+
+type autoSnapshotRestoredMsg struct {
+	Path string
+}
+
+type snapshotDirEntry struct {
+	Name    string
+	Path    string
+	IsUse   bool
+	IsUp    bool
+	IsQuick bool
+}
+
+type snapshotDirLoadedMsg struct {
+	Dir     string
+	Entries []snapshotDirEntry
+	Err     error
 }
 
 type statusMsg struct {

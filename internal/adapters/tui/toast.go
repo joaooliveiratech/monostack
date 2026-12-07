@@ -13,6 +13,7 @@ type ToastType int
 
 const (
 	ToastSuccess ToastType = iota
+	ToastWarning
 	ToastError
 	ToastInfo
 )
@@ -146,11 +147,47 @@ func overlayString(bg, fg string, startRow, startCol int) string {
 }
 
 
+func normalizeAlertMessage(msg string, fallback ToastType) (string, ToastType) {
+	trimmed := strings.TrimSpace(msg)
+	detected := fallback
+	switch {
+	case strings.HasPrefix(trimmed, "✓"):
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "✓"))
+		detected = ToastSuccess
+	case strings.HasPrefix(trimmed, "⚠"):
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "⚠"))
+		detected = ToastWarning
+	case strings.HasPrefix(trimmed, "✗"):
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "✗"))
+		detected = ToastError
+	case strings.HasPrefix(trimmed, "ℹ"):
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "ℹ"))
+		detected = ToastInfo
+	default:
+		lower := strings.ToLower(trimmed)
+		if fallback == ToastSuccess && strings.Contains(lower, "warn") {
+			detected = ToastWarning
+		}
+	}
+	return trimmed, detected
+}
+
 func (m *Model) pushToast(msg string, t ToastType) {
+	cleaned, kind := normalizeAlertMessage(msg, t)
+	if cleaned == "" {
+		return
+	}
 	now := time.Now()
+	// Deduplicate identical active toast by refreshing its expiration.
+	for i := range m.toasts {
+		if m.toasts[i].Message == cleaned && m.toasts[i].Type == kind {
+			m.toasts[i].Expire = now.Add(toastDuration)
+			return
+		}
+	}
 	toast := Toast{
-		Message: msg,
-		Type:    t,
+		Message: cleaned,
+		Type:    kind,
 		Expire:  now.Add(toastDuration),
 		Height:  1,
 	}
@@ -213,6 +250,9 @@ func (m *Model) renderToasts() string {
 		case ToastSuccess:
 			style = m.styles.ToastSuccess
 			prefix = "✓ "
+		case ToastWarning:
+			style = m.styles.ToastWarning
+			prefix = "⚠ "
 		case ToastError:
 			style = m.styles.ToastError
 			prefix = "✗ "
@@ -221,16 +261,16 @@ func (m *Model) renderToasts() string {
 			prefix = "ℹ "
 		}
 
-		maxMsgWidth := m.width - 10
-		if maxMsgWidth > 72 {
-			maxMsgWidth = 72
+		maxMsgWidth := m.width - 12
+		if maxMsgWidth > 68 {
+			maxMsgWidth = 68
 		}
-		if maxMsgWidth < 15 {
-			maxMsgWidth = 15
+		if maxMsgWidth < 16 {
+			maxMsgWidth = 16
 		}
 		msgText := truncateToWidth(toast.Message, maxMsgWidth)
 
-		text := style.Render(" " + prefix + msgText + " ")
+		text := style.Render(prefix + msgText)
 		if opacity < 1.0 {
 			text = lipgloss.NewStyle().
 				Faint(true).

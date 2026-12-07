@@ -139,6 +139,60 @@ type SecretsManager interface {
 	RestoreSecret(ctx context.Context, cfg *AWSConfig, secretID string) error
 }
 
+type CloudWatchLogGroup struct {
+	Name          string
+	ARN           string
+	StoredBytes   int64
+	RetentionDays int32
+	CreationTime  string
+}
+
+type CloudWatchLogStream struct {
+	Name          string
+	ARN           string
+	LastEventTime string
+	StoredBytes   int64
+}
+
+type CloudWatchLogEvent struct {
+	Timestamp  string
+	Message    string
+	StreamName string
+}
+
+type CloudWatchLogsManager interface {
+	ListLogGroups(ctx context.Context, cfg *AWSConfig) ([]CloudWatchLogGroup, error)
+	ListLogStreams(ctx context.Context, cfg *AWSConfig, groupName string) ([]CloudWatchLogStream, error)
+	GetLogEvents(ctx context.Context, cfg *AWSConfig, groupName string, streamName string, limit int32) ([]CloudWatchLogEvent, error)
+	CreateLogGroup(ctx context.Context, cfg *AWSConfig, groupName string) error
+	DeleteLogGroup(ctx context.Context, cfg *AWSConfig, groupName string) error
+}
+
+type EventBridgeBus struct {
+	Name   string
+	ARN    string
+	Policy string
+}
+
+type EventBridgeRule struct {
+	Name               string
+	ARN                string
+	BusName            string
+	State              string
+	ScheduleExpression string
+	EventPattern       string
+	Description        string
+	Targets            []string
+}
+
+type EventBridgeManager interface {
+	ListEventBuses(ctx context.Context, cfg *AWSConfig) ([]EventBridgeBus, error)
+	ListRules(ctx context.Context, cfg *AWSConfig, busName string) ([]EventBridgeRule, error)
+	PutEvent(ctx context.Context, cfg *AWSConfig, busName string, source string, detailType string, detailJSON string) error
+	CreateEventBus(ctx context.Context, cfg *AWSConfig, name string) error
+	DeleteEventBus(ctx context.Context, cfg *AWSConfig, name string) error
+}
+
 func QueueARNFromURL(queueURL, regionHint string) string {
 	parsed, err := url.Parse(queueURL)
 	if err != nil {

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -27,6 +29,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		m.refreshLogViewport()
 		m.configureSecretsLayout()
+		m.syncSettingsInputWidth()
 		if m.showInspectionModal {
 			m.configureInspectionViewport()
 		}
@@ -80,6 +83,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Config.Theme != "" {
 			m.ApplyTheme(Theme(msg.Config.Theme))
 		}
+		m.syncSettingsInputsFromConfig()
+		m.ensureActiveTabVisible()
 		m.appendCommandLog("config", msg.Config.ServiceName, "configuration loaded", nil)
 		if !msg.Config.UseMock {
 			return m, m.healthCheckCmd()
@@ -88,11 +93,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case healthCheckMsg:
 		if !msg.OK {
-			m.statusMsg = ""
-			m.errorMsg = fmt.Sprintf("Cannot reach %s. Press [s] for Settings or [m] for Mock Mode.", m.config.EndpointURL)
+			target := "AWS"
+			if m.config != nil {
+				if ep := strings.TrimSpace(m.config.EndpointURL); ep != "" {
+					target = ep
+				} else if m.config.Region != "" {
+					target = fmt.Sprintf("AWS (%s)", m.config.Region)
+				}
+			}
 			m.showSplash = false
 			m.loading = false
-			return m, nil
+			m.appendCommandLog("health", target, "connection failed", errors.New(msg.Err))
+			return m, m.setErrorMessage(fmt.Sprintf("Cannot reach %s — press [5] for Settings", target))
 		}
 		return m, m.finishConfigLoad()
 
@@ -101,6 +113,72 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.healthChecked = true
 		m.serviceHealth = msg.Health
 		return m, nil
+
+	case connectionTestResultMsg:
+		m.loading = false
+		m.healthCheckInFlight = false
+		m.lastConnTestLatency = msg.Latency
+		m.lastConnTestAt = time.Now()
+		m.lastConnTestErr = msg.Err
+		if msg.Err != "" {
+			m.appendCommandLog("test connection", msg.Endpoint, "failed", errors.New(msg.Err))
+			return m, m.setErrorMessage("Connection test failed: " + msg.Err)
+		}
+		m.healthChecked = true
+		m.serviceHealth = msg.Health
+		upCount, totalCount := countHealthyEnabledServices(m.config, msg.Health)
+		summary := fmt.Sprintf("%s (%s): %d/%d services ready (%dms)", msg.Provider, msg.Endpoint, upCount, totalCount, msg.Latency.Milliseconds())
+		m.appendCommandLog("test connection", msg.Endpoint, summary, nil)
+		if upCount == totalCount && totalCount > 0 {
+			return m, m.setStatusMessage("✓ " + summary)
+		}
+		if upCount > 0 {
+			return m, m.setStatusMessage("⚠ " + summary)
+		}
+		return m, m.setErrorMessage("✗ " + summary)
+
+	case multiDeleteCompletedMsg:
+		m.loading = false
+		for _, entry := range msg.Logs {
+			m.appendCommandLog(entry.Action, entry.Target, entry.Output, entry.Error)
+		}
+		m.clearMultiSelect()
+
+		var reloadCmd tea.Cmd
+		var noun string
+		switch msg.Kind {
+		case multiDelS3Buckets:
+			noun = "bucket(s)"
+			m.buckets = nil
+			m.selectedBucketIndex = 0
+			m.s3Focus = focusBuckets
+			m.clearS3BucketCache("")
+			reloadCmd = m.loadS3BucketsCmd()
+		case multiDelS3Objects:
+			noun = "object(s)"
+			m.clearS3BucketCache(msg.Bucket)
+			m.s3ObjectsLoadedFor = ""
+			if msg.Bucket != "" {
+				reloadCmd = m.loadS3ObjectsCmd(msg.Bucket)
+			}
+		case multiDelSQSQueues:
+			noun = "queue(s)"
+			reloadCmd = m.loadSQSQueuesCmd()
+		case multiDelSNSTopics:
+			noun = "topic(s)"
+			reloadCmd = m.loadSNSTopicsCmd()
+		case multiDelSecrets:
+			noun = "secret(s)"
+			reloadCmd = m.loadSecretsCmd()
+		}
+
+		var statusCmd tea.Cmd
+		if msg.Failed > 0 {
+			statusCmd = m.setErrorMessage(fmt.Sprintf("Deleted %d %s, %d failed (press [o] for logs)", msg.Deleted, noun, msg.Failed))
+		} else {
+			statusCmd = m.setStatusMessage(fmt.Sprintf("Deleted %d %s", msg.Deleted, noun))
+		}
+		return m, tea.Batch(reloadCmd, statusCmd)
 
 	case configSavedMsg:
 		m.config = msg.Config
@@ -619,6 +697,126 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		m.appendCommandLog("export resource", msg.Path, "resource exported", nil)
 		return m, m.setStatusMessage(fmt.Sprintf("Resource exported to %s", msg.Path))
+
+	case cwLogGroupsLoadedMsg:
+		m.loading = false
+		m.cwLogGroups = msg.Groups
+		if m.selectedCWGroupIndex >= len(m.cwLogGroups) {
+			m.selectedCWGroupIndex = 0
+		}
+		if len(m.cwLogGroups) > 0 {
+			return m, m.loadSelectedCWStreamsCmd()
+		}
+		m.cwLogStreams = nil
+		return m, nil
+
+	case cwLogStreamsLoadedMsg:
+		m.loading = false
+		if m.cwStreamsLoadedFor == "" || msg.GroupName == m.cwStreamsLoadedFor {
+			m.cwLogStreams = msg.Streams
+			if m.selectedCWStreamIdx >= len(m.cwLogStreams) {
+				m.selectedCWStreamIdx = 0
+			}
+		}
+		return m, nil
+
+	case cwLogEventsLoadedMsg:
+		m.loading = false
+		m.cwLogEvents = msg.Events
+		m.cwEventsTitle = msg.GroupName + " / " + msg.StreamName
+		vpW := min(100, max(50, m.width-12))
+		vpH := min(24, max(10, m.height-12))
+		m.cwEventsViewport = viewport.New(vpW, vpH)
+		if len(msg.Events) == 0 {
+			m.cwEventsViewport.SetContent("  (no log events in this stream)")
+		} else {
+			var lines []string
+			for _, e := range msg.Events {
+				ts := formatFriendlyDate(e.Timestamp)
+				lines = append(lines, fmt.Sprintf("[%s] %s", ts, e.Message))
+			}
+			m.cwEventsViewport.SetContent(strings.Join(lines, "\n"))
+		}
+		m.cwEventsViewport.GotoBottom()
+		m.showCWEventsModal = true
+		return m, nil
+
+	case cwLogGroupCreatedMsg:
+		m.loading = false
+		m.appendCommandLog("cw create-log-group", msg.Name, "created", nil)
+		return m, tea.Batch(m.loadCloudWatchLogGroupsCmd(), m.setStatusMessage("Log group created: "+msg.Name))
+
+	case cwLogGroupDeletedMsg:
+		m.loading = false
+		m.appendCommandLog("cw delete-log-group", msg.Name, "deleted", nil)
+		return m, tea.Batch(m.loadCloudWatchLogGroupsCmd(), m.setStatusMessage("Log group deleted: "+msg.Name))
+
+	case ebBusesLoadedMsg:
+		m.loading = false
+		m.ebBuses = msg.Buses
+		if m.selectedEBBusIndex >= len(m.ebBuses) {
+			m.selectedEBBusIndex = 0
+		}
+		if len(m.ebBuses) > 0 {
+			return m, m.loadSelectedEBRulesCmd()
+		}
+		m.ebRules = nil
+		return m, nil
+
+	case ebRulesLoadedMsg:
+		m.loading = false
+		if m.ebRulesLoadedFor == "" || msg.BusName == m.ebRulesLoadedFor {
+			m.ebRules = msg.Rules
+			if m.selectedEBRuleIndex >= len(m.ebRules) {
+				m.selectedEBRuleIndex = 0
+			}
+		}
+		return m, nil
+
+	case ebEventPublishedMsg:
+		m.loading = false
+		m.appendCommandLog("eb put-events", msg.BusName+"/"+msg.DetailType, "sent", nil)
+		return m, m.setStatusMessage(fmt.Sprintf("Event %q published to %s", msg.DetailType, msg.BusName))
+
+	case ebBusCreatedMsg:
+		m.loading = false
+		m.appendCommandLog("eb create-event-bus", msg.Name, "created", nil)
+		return m, tea.Batch(m.loadEventBridgeBusesCmd(), m.setStatusMessage("Event bus created: "+msg.Name))
+
+	case ebBusDeletedMsg:
+		m.loading = false
+		m.appendCommandLog("eb delete-event-bus", msg.Name, "deleted", nil)
+		return m, tea.Batch(m.loadEventBridgeBusesCmd(), m.setStatusMessage("Event bus deleted: "+msg.Name))
+
+	case secretsSnapshotSyncedMsg:
+		m.loading = false
+		m.appendCommandLog("secrets snapshot", shortenHomePath(msg.Path), fmt.Sprintf("saved %d secret(s)", msg.Count), nil)
+		return m, m.setStatusMessage(fmt.Sprintf("Saved %d secret(s) to snapshot %s", msg.Count, shortenHomePath(msg.Path)))
+
+	case secretEnvExportedMsg:
+		m.loading = false
+		m.appendCommandLog("secrets export .env", shortenHomePath(msg.Path), "exported", nil)
+		return m, m.setStatusMessage("Exported .env to " + shortenHomePath(msg.Path))
+
+	case snapshotDirLoadedMsg:
+		m.snapshotPickerLoading = false
+		if msg.Err != nil {
+			m.snapshotPickerErr = msg.Err.Error()
+			return m, nil
+		}
+		m.snapshotPickerDir = msg.Dir
+		m.snapshotPickerEntries = msg.Entries
+		m.snapshotPickerCursor = 0
+		m.snapshotPickerErr = ""
+		return m, nil
+
+	case autoSnapshotRestoredMsg:
+		m.appendCommandLog("auto-restore snapshot", shortenHomePath(msg.Path), "restored on clean stack", nil)
+		return m, tea.Batch(
+			m.reloadTabCmd(),
+			m.refreshServiceHealthCmd(),
+			m.setStatusMessage("Restored last snapshot: "+shortenHomePath(msg.Path)),
+		)
 
 	case profileImportedMsg:
 		if cfg := msg.Config; cfg != nil {
@@ -1511,18 +1709,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.showSecretValueModal {
+			rawVal := m.secretValueCopyText()
+			kvPairs, isJSONObj := parseSecretJSONPairs(rawVal)
+			kvActive := isJSONObj && m.secretValueKVMode
+
 			switch msg.String() {
 			case "esc", "enter":
 				m.showSecretValueModal = false
 				return m, nil
+			case "tab":
+				if isJSONObj {
+					m.secretValueKVMode = !m.secretValueKVMode
+				}
+				return m, nil
+			case "m":
+				if kvActive {
+					m.secretValueMasked = !m.secretValueMasked
+				}
+				return m, nil
 			case "c":
-				text := strings.TrimSpace(m.secretValueCopyText())
+				var text string
+				if kvActive && m.secretValueKVCursor >= 0 && m.secretValueKVCursor < len(kvPairs) {
+					text = kvPairs[m.secretValueKVCursor].Value
+				} else {
+					text = strings.TrimSpace(rawVal)
+				}
 				if text == "" {
 					return m, m.setStatusMessage("Nothing to copy")
 				}
 				m.secretClipboardText = text
 				m.showSecretClipboardConfirm = true
 				return m, nil
+			case "x":
+				secretName := "secret"
+				if len(m.secrets) > 0 && m.selectedSecretIndex < len(m.secrets) {
+					secretName = m.secrets[m.selectedSecretIndex].Name
+				}
+				return m, m.exportSecretToEnvCmd(secretName, rawVal)
+			case "S":
+				m.loading = true
+				return m, m.syncSecretsToSnapshotCmd()
 			case "e", "u":
 				m.showSecretValueModal = false
 				m.showSecretUpdateModal = true
@@ -1533,9 +1759,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.configureSecretsLayout()
 				return m, nil
 			case "j", "down":
+				if kvActive {
+					if len(kvPairs) > 0 {
+						m.secretValueKVCursor = (m.secretValueKVCursor + 1) % len(kvPairs)
+					}
+					return m, nil
+				}
 				m.secretValueViewport.LineDown(1)
 				return m, nil
 			case "k", "up":
+				if kvActive {
+					if len(kvPairs) > 0 {
+						m.secretValueKVCursor = (m.secretValueKVCursor - 1 + len(kvPairs)) % len(kvPairs)
+					}
+					return m, nil
+				}
 				m.secretValueViewport.LineUp(1)
 				return m, nil
 			case "pgdown":
@@ -1559,6 +1797,180 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.showSecretClipboardConfirm = false
 				return m, nil
 			}
+		}
+
+		if handled, cmd := m.handleCloudWatchModals(msg); handled {
+			return m, cmd
+		}
+		if handled, cmd := m.handleEventBridgeModals(msg); handled {
+			return m, cmd
+		}
+
+		if m.showServicesModal {
+			switch msg.String() {
+			case "esc":
+				m.showServicesModal = false
+				m.servicesModalErr = ""
+				return m, nil
+			case "up", "k":
+				if len(m.servicesModalList) > 0 {
+					m.servicesModalCursor = (m.servicesModalCursor - 1 + len(m.servicesModalList)) % len(m.servicesModalList)
+				}
+				return m, nil
+			case "down", "j":
+				if len(m.servicesModalList) > 0 {
+					m.servicesModalCursor = (m.servicesModalCursor + 1) % len(m.servicesModalList)
+				}
+				return m, nil
+			case " ", "space":
+				if m.servicesModalCursor >= 0 && m.servicesModalCursor < len(m.servicesModalList) {
+					m.servicesModalList[m.servicesModalCursor].checked = !m.servicesModalList[m.servicesModalCursor].checked
+					m.servicesModalErr = ""
+				}
+				return m, nil
+			case "a":
+				allChecked := true
+				for _, item := range m.servicesModalList {
+					if !item.checked {
+						allChecked = false
+						break
+					}
+				}
+				for i := range m.servicesModalList {
+					m.servicesModalList[i].checked = !allChecked
+				}
+				m.servicesModalErr = ""
+				return m, nil
+			case "enter":
+				var selected []string
+				for _, item := range m.servicesModalList {
+					if item.checked {
+						selected = append(selected, item.arn)
+					}
+				}
+				if len(selected) == 0 {
+					m.servicesModalErr = "Select at least one service"
+					return m, nil
+				}
+				normalized := domain.NormalizeEnabledServices(selected)
+				if len(m.settingsInputs) > settingsFieldEnabledServices {
+					m.settingsInputs[settingsFieldEnabledServices].SetValue(strings.Join(normalized, ","))
+				}
+				if m.config != nil {
+					m.config.EnabledServices = normalized
+				}
+				m.showServicesModal = false
+				m.servicesModalErr = ""
+				if m.configUseCase != nil {
+					newCfg := m.configFromSettingsInputs()
+					m.loading = true
+					return m, m.saveConfigCmd(newCfg)
+				}
+				m.ensureActiveTabVisible()
+				return m, m.setStatusMessage("Enabled services updated")
+			}
+			return m, nil
+		}
+
+		if m.showSnapshotPathModal {
+			switch msg.String() {
+			case "esc":
+				m.showSnapshotPathModal = false
+				m.snapshotPickerInput.Blur()
+				return m, nil
+			case "tab", "shift+tab":
+				if m.snapshotPickerMode == 0 {
+					m.snapshotPickerMode = 1
+					if strings.TrimSpace(m.snapshotPickerDir) != "" {
+						m.snapshotPickerInput.SetValue(shortenHomePath(m.snapshotTargetPathForDir(m.snapshotPickerDir)))
+					}
+					m.snapshotPickerInput.Focus()
+					m.snapshotPickerInput.CursorEnd()
+					return m, nil
+				}
+				m.snapshotPickerMode = 0
+				m.snapshotPickerInput.Blur()
+				m.snapshotPickerLoading = true
+				return m, m.loadSnapshotDirCmd(m.snapshotPickerInput.Value())
+			case "ctrl+s":
+				chosen := strings.TrimSpace(m.snapshotPickerInput.Value())
+				if m.snapshotPickerMode == 0 && strings.TrimSpace(m.snapshotPickerDir) != "" {
+					chosen = m.snapshotTargetPathForDir(m.snapshotPickerDir)
+				}
+				if chosen == "" {
+					m.snapshotPickerErr = "Snapshot path cannot be empty"
+					return m, nil
+				}
+				if len(m.settingsInputs) > settingsFieldSnapshotPath {
+					m.settingsInputs[settingsFieldSnapshotPath].SetValue(chosen)
+				}
+				m.showSnapshotPathModal = false
+				m.snapshotPickerInput.Blur()
+				return m, m.setStatusMessage("Snapshot path updated (press [s] to save)")
+			}
+
+			if m.snapshotPickerMode == 1 {
+				if msg.String() == "enter" {
+					chosen := strings.TrimSpace(m.snapshotPickerInput.Value())
+					if chosen == "" {
+						m.snapshotPickerErr = "Snapshot path cannot be empty"
+						return m, nil
+					}
+					if len(m.settingsInputs) > settingsFieldSnapshotPath {
+						m.settingsInputs[settingsFieldSnapshotPath].SetValue(chosen)
+					}
+					m.showSnapshotPathModal = false
+					m.snapshotPickerInput.Blur()
+					return m, m.setStatusMessage("Snapshot path updated (press [s] to save)")
+				}
+				var cmd tea.Cmd
+				m.snapshotPickerInput, cmd = m.snapshotPickerInput.Update(msg)
+				m.snapshotPickerErr = ""
+				return m, cmd
+			}
+
+			// Browse folders mode (mode == 0)
+			switch msg.String() {
+			case "up", "k":
+				if len(m.snapshotPickerEntries) > 0 {
+					m.snapshotPickerCursor = (m.snapshotPickerCursor - 1 + len(m.snapshotPickerEntries)) % len(m.snapshotPickerEntries)
+				}
+				return m, nil
+			case "down", "j":
+				if len(m.snapshotPickerEntries) > 0 {
+					m.snapshotPickerCursor = (m.snapshotPickerCursor + 1) % len(m.snapshotPickerEntries)
+				}
+				return m, nil
+			case "h", "left", "backspace":
+				if m.snapshotPickerDir != "" {
+					parent := filepath.Dir(m.snapshotPickerDir)
+					if parent != m.snapshotPickerDir {
+						m.snapshotPickerLoading = true
+						return m, m.loadSnapshotDirCmd(parent)
+					}
+				}
+				return m, nil
+			case "enter", "l", "right":
+				if m.snapshotPickerCursor >= 0 && m.snapshotPickerCursor < len(m.snapshotPickerEntries) {
+					entry := m.snapshotPickerEntries[m.snapshotPickerCursor]
+					if entry.IsUse {
+						chosen := m.snapshotTargetPathForDir(entry.Path)
+						if len(m.settingsInputs) > settingsFieldSnapshotPath {
+							m.settingsInputs[settingsFieldSnapshotPath].SetValue(chosen)
+						}
+						m.showSnapshotPathModal = false
+						m.snapshotPickerInput.Blur()
+						return m, m.setStatusMessage("Snapshot path updated (press [s] to save)")
+					}
+					m.snapshotPickerLoading = true
+					return m, m.loadSnapshotDirCmd(entry.Path)
+				}
+				return m, nil
+			case "~":
+				m.snapshotPickerLoading = true
+				return m, m.loadSnapshotDirCmd("~")
+			}
+			return m, nil
 		}
 
 		if m.showExportModal {
@@ -1890,8 +2302,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.activeTab == panelConfig {
+			if m.settingsFocus != focusSettingsFields && m.settingsFocus != focusSettingsActions {
+				m.settingsFocus = focusSettingsFields
+			}
 			if m.settingsEditMode {
-
 				switch msg.String() {
 				case "esc":
 					m.settingsInputs[m.focusedInput].Blur()
@@ -1906,13 +2320,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.saveConfigCmd(newCfg)
 				case "tab":
 					m.settingsInputs[m.focusedInput].Blur()
-					m.focusedInput = (m.focusedInput + 1) % len(m.settingsInputs)
+					for range len(m.settingsInputs) {
+						m.focusedInput = (m.focusedInput + 1) % len(m.settingsInputs)
+						if m.focusedInput != settingsFieldUseMock && m.focusedInput != settingsFieldSnapshotPath && m.focusedInput != settingsFieldEnabledServices {
+							break
+						}
+					}
+					m.syncSettingsInputWidth()
 					m.settingsInputs[m.focusedInput].Focus()
+					m.settingsInputs[m.focusedInput].CursorEnd()
 					return m, nil
 				case "shift+tab":
 					m.settingsInputs[m.focusedInput].Blur()
-					m.focusedInput = (m.focusedInput - 1 + len(m.settingsInputs)) % len(m.settingsInputs)
+					for range len(m.settingsInputs) {
+						m.focusedInput = (m.focusedInput - 1 + len(m.settingsInputs)) % len(m.settingsInputs)
+						if m.focusedInput != settingsFieldUseMock && m.focusedInput != settingsFieldSnapshotPath && m.focusedInput != settingsFieldEnabledServices {
+							break
+						}
+					}
+					m.syncSettingsInputWidth()
 					m.settingsInputs[m.focusedInput].Focus()
+					m.settingsInputs[m.focusedInput].CursorEnd()
 					return m, nil
 				default:
 					var cmd tea.Cmd
@@ -1920,35 +2348,107 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, cmd
 				}
 			} else {
-
+				actions := m.settingsQuickActions()
 				switch msg.String() {
+				case "tab", "shift+tab":
+					if m.settingsFocus == focusSettingsFields {
+						m.settingsFocus = focusSettingsActions
+						if m.settingsActionIndex >= len(actions) {
+							m.settingsActionIndex = 0
+						}
+					} else {
+						m.settingsFocus = focusSettingsFields
+					}
+					return m, nil
+				case "right", "l":
+					if m.settingsFocus == focusSettingsFields {
+						m.settingsFocus = focusSettingsActions
+						if m.settingsActionIndex >= len(actions) {
+							m.settingsActionIndex = 0
+						}
+					}
+					return m, nil
+				case "left", "h", "esc":
+					if m.settingsFocus == focusSettingsActions {
+						m.settingsFocus = focusSettingsFields
+						return m, nil
+					}
+					if msg.String() == "left" || msg.String() == "h" {
+						return m, nil
+					}
+				case "down", "j":
+					if m.settingsFocus == focusSettingsActions {
+						if len(actions) > 0 {
+							m.settingsActionIndex = (m.settingsActionIndex + 1) % len(actions)
+						}
+						return m, nil
+					}
+					if len(m.settingsInputs) > 0 {
+						m.focusedInput = (m.focusedInput + 1) % len(m.settingsInputs)
+					}
+					return m, nil
+				case "up", "k":
+					if m.settingsFocus == focusSettingsActions {
+						if len(actions) > 0 {
+							m.settingsActionIndex = (m.settingsActionIndex - 1 + len(actions)) % len(actions)
+						}
+						return m, nil
+					}
+					if len(m.settingsInputs) > 0 {
+						m.focusedInput = (m.focusedInput - 1 + len(m.settingsInputs)) % len(m.settingsInputs)
+					}
+					return m, nil
 				case "enter":
+					if m.settingsFocus == focusSettingsActions {
+						if m.settingsActionIndex >= 0 && m.settingsActionIndex < len(actions) {
+							return m, m.executeSettingsAction(actions[m.settingsActionIndex].Kind)
+						}
+						return m, nil
+					}
+					switch m.focusedInput {
+					case settingsFieldUseMock:
+						return m, m.toggleSettingsMockMode()
+					case settingsFieldEnabledServices:
+						m.openServicesModal()
+						return m, nil
+					case settingsFieldSnapshotPath:
+						return m, m.openSnapshotPathModal()
+					}
+					m.syncSettingsInputWidth()
 					m.settingsEditMode = true
 					m.settingsInputs[m.focusedInput].Focus()
+					m.settingsInputs[m.focusedInput].CursorEnd()
 					return m, nil
-				case "down", "j", "tab":
-					m.focusedInput = (m.focusedInput + 1) % len(m.settingsInputs)
-					return m, nil
-				case "up", "k", "shift+tab":
-					m.focusedInput = (m.focusedInput - 1 + len(m.settingsInputs)) % len(m.settingsInputs)
+				case " ", "space":
+					if m.settingsFocus == focusSettingsActions {
+						if m.settingsActionIndex >= 0 && m.settingsActionIndex < len(actions) {
+							return m, m.executeSettingsAction(actions[m.settingsActionIndex].Kind)
+						}
+						return m, nil
+					}
+					switch m.focusedInput {
+					case settingsFieldUseMock:
+						return m, m.toggleSettingsMockMode()
+					case settingsFieldEnabledServices:
+						m.openServicesModal()
+						return m, nil
+					case settingsFieldSnapshotPath:
+						return m, m.openSnapshotPathModal()
+					}
 					return m, nil
 				case "s":
-					newCfg := m.configFromSettingsInputs()
-					m.loading = true
-					return m, m.saveConfigCmd(newCfg)
+					return m, m.executeSettingsAction(settingsActionSave)
+				case "t":
+					return m, m.executeSettingsAction(settingsActionTest)
+				case "P":
+					return m, m.executeSettingsAction(settingsActionPreset)
 				}
 
 				if key.Matches(msg, keys.ProfileExport) {
-					m.exportPathInput.SetValue(usecase.DefaultSnapshotPath())
-					m.showExportModal = true
-					m.exportPathInput.Focus()
-					return m, nil
+					return m, m.executeSettingsAction(settingsActionExport)
 				}
 				if key.Matches(msg, keys.ProfileImport) {
-					m.importPathInput.SetValue(usecase.DefaultSnapshotPath())
-					m.showImportModal = true
-					m.importPathInput.Focus()
-					return m, nil
+					return m, m.executeSettingsAction(settingsActionImport)
 				}
 			}
 		}
@@ -1983,6 +2483,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter", "v":
 				if m.secretsFocus == focusSecrets && len(m.secrets) > 0 && m.selectedSecretIndex < len(m.secrets) {
 					m.configureSecretsLayout()
+					_, isJSON := parseSecretJSONPairs(m.secretValueCopyText())
+					m.secretValueKVMode = isJSON
+					m.secretValueMasked = true
+					m.secretValueKVCursor = 0
 					m.showSecretValueModal = true
 					return m, nil
 				}
@@ -2025,6 +2529,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.showSecretRestoreConfirm = true
 					return m, nil
 				}
+			case "S":
+				m.loading = true
+				return m, m.syncSecretsToSnapshotCmd()
+			case "x":
+				if m.secretsFocus == focusSecrets && len(m.secrets) > 0 && m.selectedSecretIndex < len(m.secrets) {
+					return m, m.exportSecretToEnvCmd(m.secrets[m.selectedSecretIndex].Name, m.secretValueCopyText())
+				}
 			case "r":
 				if m.secretsFocus == focusSecretVersions && len(m.secrets) > 0 && m.selectedSecretIndex < len(m.secrets) && len(m.secretVersions) > 0 && m.selectedSecretVersionIndex < len(m.secretVersions) {
 					version := m.secretVersions[m.selectedSecretVersionIndex]
@@ -2043,6 +2554,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.showSecretPromoteConfirm = true
 					return m, nil
 				}
+			}
+		}
+
+		if m.activeTab == panelCloudWatch {
+			if handled, cmd := m.handleCloudWatchKey(msg); handled {
+				return m, cmd
+			}
+		}
+
+		if m.activeTab == panelEventBridge {
+			if handled, cmd := m.handleEventBridgeKey(msg); handled {
+				return m, cmd
 			}
 		}
 
@@ -2119,6 +2642,39 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.activatePanel(panel)
 			}
 			return m, nil
+
+		case msg.String() == "6":
+			if panel, ok := m.panelForTabIndex(6); ok {
+				return m, m.activatePanel(panel)
+			}
+			return m, nil
+
+		case msg.String() == "7":
+			if panel, ok := m.panelForTabIndex(7); ok {
+				return m, m.activatePanel(panel)
+			}
+			return m, nil
+
+		case msg.String() == "8":
+			if panel, ok := m.panelForTabIndex(8); ok {
+				return m, m.activatePanel(panel)
+			}
+			return m, nil
+
+		case msg.String() == "9":
+			if panel, ok := m.panelForTabIndex(9); ok {
+				return m, m.activatePanel(panel)
+			}
+			return m, nil
+
+		case msg.String() == "0":
+			return m, m.activatePanel(panelConfig)
+
+		case msg.String() == "[":
+			return m, m.cycleTab(-1)
+
+		case msg.String() == "]":
+			return m, m.cycleTab(1)
 
 		case msg.String() == "space":
 			return m, m.toggleMultiSelectCmd()
@@ -2652,6 +3208,10 @@ func (m *Model) reloadTabCmd() tea.Cmd {
 		return m.loadSNSTopicsCmd()
 	case panelSecrets:
 		return m.loadSecretsCmd()
+	case panelCloudWatch:
+		return m.loadCloudWatchLogGroupsCmd()
+	case panelEventBridge:
+		return m.loadEventBridgeBusesCmd()
 	}
 	return nil
 }
@@ -3271,15 +3831,17 @@ func (m *Model) handleMouseClick(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleTabBarClick(x int) (tea.Model, tea.Cmd) {
-	visible := m.visiblePanels()
-	pos := 0
-	for i, panel := range visible {
-		label := m.tabLabel(panel, i+1)
-		labelLen := lipgloss.Width(label) + 3
-		if x >= pos && x < pos+labelLen {
-			return *m, m.activatePanel(panel)
+	layout := m.computeTabBarLayout()
+	if layout.hasLeft && x >= layout.leftStartX && x < layout.leftEndX {
+		return *m, m.cycleTab(-1)
+	}
+	if layout.hasRight && x >= layout.rightStartX && x < layout.rightEndX {
+		return *m, m.cycleTab(1)
+	}
+	for _, slot := range layout.slots {
+		if x >= slot.startX && x < slot.endX {
+			return *m, m.activatePanel(slot.panel)
 		}
-		pos += labelLen
 	}
 	return *m, nil
 }
@@ -3415,6 +3977,21 @@ func (m *Model) handleListClick(x, relY int) (tea.Model, tea.Cmd) {
 			return *m, nil
 		}
 	case panelConfig:
+		totalWidth := m.width - 4
+		if totalWidth >= 92 {
+			cfgLeftW := m.settingsLeftPanelWidth(totalWidth)
+			if x >= cfgLeftW {
+				m.settingsFocus = focusSettingsActions
+				actions := m.settingsQuickActions()
+				if m.settingsActionIndex >= len(actions) {
+					m.settingsActionIndex = 0
+				}
+			} else {
+				m.settingsFocus = focusSettingsFields
+			}
+		} else {
+			m.settingsFocus = focusSettingsFields
+		}
 		return *m, nil
 	default:
 		return *m, nil

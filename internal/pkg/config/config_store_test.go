@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/joaooliveiratech/monostack/internal/domain"
@@ -149,5 +150,70 @@ func TestNewFileConfigStore(t *testing.T) {
 	store := NewFileConfigStore("test.json")
 	if store.filePath == "" {
 		t.Error("expected non-empty filePath")
+	}
+	if store.Path() != store.filePath {
+		t.Errorf("expected Path() %q, got %q", store.filePath, store.Path())
+	}
+}
+
+func TestFileConfigStore_ProfileOperationsNeverLeakPlaintextCredentials(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "config.json")
+	store := NewFileConfigStoreFromPath(filePath)
+
+	secretKey := "super-secret-aws-key-value-123"
+	accessKey := "AKIAIOSFODNN7EXAMPLE"
+
+	if err := store.SaveProfile("prod", &domain.AWSConfig{
+		ServiceName:     "AWS",
+		EndpointURL:     "",
+		Region:          "sa-east-1",
+		AWSProfile:      "prod-sso",
+		AccessKeyID:     accessKey,
+		SecretAccessKey: secretKey,
+	}); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if strings.Contains(string(raw), secretKey) || strings.Contains(string(raw), accessKey) {
+		t.Fatalf("plaintext credentials leaked into config.json after SaveProfile")
+	}
+
+	if err := store.SaveProfile("local", &domain.AWSConfig{
+		ServiceName: "MiniStack",
+		EndpointURL: "http://localhost:4566",
+		Region:      "us-east-1",
+	}); err != nil {
+		t.Fatalf("SaveProfile(local) failed: %v", err)
+	}
+
+	if err := store.SwitchProfile("prod"); err != nil {
+		t.Fatalf("SwitchProfile(prod) failed: %v", err)
+	}
+
+	raw, err = os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if strings.Contains(string(raw), secretKey) || strings.Contains(string(raw), accessKey) {
+		t.Fatalf("plaintext credentials leaked into config.json after SwitchProfile")
+	}
+
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if loaded.EndpointURL != "" {
+		t.Errorf("expected empty EndpointURL when switching to real AWS profile, got %q", loaded.EndpointURL)
+	}
+	if loaded.AccessKeyID != accessKey || loaded.SecretAccessKey != secretKey {
+		t.Errorf("expected decrypted credentials after SwitchProfile, got key=%q", loaded.AccessKeyID)
+	}
+	if loaded.AWSProfile != "prod-sso" {
+		t.Errorf("expected AWSProfile %q, got %q", "prod-sso", loaded.AWSProfile)
 	}
 }

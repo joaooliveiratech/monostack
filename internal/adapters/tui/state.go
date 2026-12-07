@@ -158,6 +158,9 @@ type secretsPanelState struct {
 	showSecretClipboardConfirm bool
 	secretClipboardText        string
 	showSecretValueModal       bool
+	secretValueKVMode          bool
+	secretValueMasked          bool
+	secretValueKVCursor        int
 	secretCreateStep           int
 	secretUpdateStep           int
 	secretCreateNameInput      textinput.Model

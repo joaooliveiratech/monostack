@@ -238,125 +238,131 @@ func (m *Model) copySecretValueCmd() tea.Cmd {
 }
 
 func (m Model) s3BucketSelectionText(start, end int) string {
-	if len(m.buckets) == 0 {
+	buckets := m.filteredBuckets()
+	if len(buckets) == 0 {
 		return ""
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end >= len(m.buckets) {
-		end = len(m.buckets) - 1
+	if end >= len(buckets) {
+		end = len(buckets) - 1
 	}
 	if start > end {
 		start, end = end, start
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
-		lines = append(lines, m.buckets[i].Name)
+		lines = append(lines, buckets[i].Name)
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) s3ObjectSelectionText(start, end int) string {
-	if len(m.objects) == 0 {
+	objects := m.filteredObjects()
+	if len(objects) == 0 {
 		return ""
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end >= len(m.objects) {
-		end = len(m.objects) - 1
+	if end >= len(objects) {
+		end = len(objects) - 1
 	}
 	if start > end {
 		start, end = end, start
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
-		o := m.objects[i]
+		o := objects[i]
 		lines = append(lines, fmt.Sprintf("%s | %s | %s", o.Key, humanBytes(o.Size), o.LastModified))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) sqsQueueSelectionText(start, end int) string {
-	if len(m.queues) == 0 {
+	queues := m.filteredQueues()
+	if len(queues) == 0 {
 		return ""
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end >= len(m.queues) {
-		end = len(m.queues) - 1
+	if end >= len(queues) {
+		end = len(queues) - 1
 	}
 	if start > end {
 		start, end = end, start
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
-		q := m.queues[i]
+		q := queues[i]
 		lines = append(lines, fmt.Sprintf("%s | %s | ready:%d in-flight:%d delayed:%d", q.Name, q.URL, q.MessagesAvailable, q.MessagesNotVisible, q.MessagesDelayed))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) sqsSubscriptionSelectionText(start, end int) string {
-	if len(m.queueSubscriptions) == 0 {
+	subs := m.filteredQueueSubs()
+	if len(subs) == 0 {
 		return ""
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end >= len(m.queueSubscriptions) {
-		end = len(m.queueSubscriptions) - 1
+	if end >= len(subs) {
+		end = len(subs) - 1
 	}
 	if start > end {
 		start, end = end, start
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
-		sub := m.queueSubscriptions[i]
+		sub := subs[i]
 		lines = append(lines, fmt.Sprintf("%s | %s | %s", sub.TopicARN, sub.Protocol, sub.Endpoint))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) snsTopicSelectionText(start, end int) string {
-	if len(m.topics) == 0 {
+	topics := m.filteredTopics()
+	if len(topics) == 0 {
 		return ""
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end >= len(m.topics) {
-		end = len(m.topics) - 1
+	if end >= len(topics) {
+		end = len(topics) - 1
 	}
 	if start > end {
 		start, end = end, start
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
-		t := m.topics[i]
+		t := topics[i]
 		lines = append(lines, fmt.Sprintf("%s | %s", t.Name, t.ARN))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) snsSubscriptionSelectionText(start, end int) string {
-	if len(m.subscriptions) == 0 {
+	subs := m.filteredSubscriptions()
+	if len(subs) == 0 {
 		return ""
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end >= len(m.subscriptions) {
-		end = len(m.subscriptions) - 1
+	if end >= len(subs) {
+		end = len(subs) - 1
 	}
 	if start > end {
 		start, end = end, start
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
-		sub := m.subscriptions[i]
+		sub := subs[i]
 		lines = append(lines, fmt.Sprintf("%s | %s | %s", sub.TopicARN, sub.Protocol, sub.Endpoint))
 	}
 	return strings.Join(lines, "\n")
@@ -377,47 +383,54 @@ func (m Model) settingsSelectionText(start, end int) string {
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
+		if i == settingsFieldSecretAccessKey {
+			// Never silently copy plaintext AWS Secret Access Key to the clipboard.
+			lines = append(lines, "(redacted)")
+			continue
+		}
 		lines = append(lines, m.settingsInputs[i].Value())
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) secretSelectionText(start, end int) string {
-	if len(m.secrets) == 0 {
+	secrets := m.filteredSecrets()
+	if len(secrets) == 0 {
 		return ""
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end >= len(m.secrets) {
-		end = len(m.secrets) - 1
+	if end >= len(secrets) {
+		end = len(secrets) - 1
 	}
 	if start > end {
 		start, end = end, start
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
-		lines = append(lines, fmt.Sprintf("%s | %s", m.secrets[i].Name, m.secrets[i].ARN))
+		lines = append(lines, fmt.Sprintf("%s | %s", secrets[i].Name, secrets[i].ARN))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) secretVersionSelectionText(start, end int) string {
-	if len(m.secretVersions) == 0 {
+	versions := m.filteredSecretVersions()
+	if len(versions) == 0 {
 		return ""
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end >= len(m.secretVersions) {
-		end = len(m.secretVersions) - 1
+	if end >= len(versions) {
+		end = len(versions) - 1
 	}
 	if start > end {
 		start, end = end, start
 	}
 	var lines []string
 	for i := start; i <= end; i++ {
-		version := m.secretVersions[i]
+		version := versions[i]
 		lines = append(lines, fmt.Sprintf("%s | %s | %s", secretVersionVisualLabel(i, version), version.VersionID, version.CreatedDate))
 	}
 	return strings.Join(lines, "\n")
@@ -426,32 +439,47 @@ func (m Model) secretVersionSelectionText(start, end int) string {
 func (m Model) currentResourceARN() string {
 	switch m.activeTab {
 	case panelS3:
-		if m.s3Focus == focusObjects && len(m.objects) > 0 && m.selectedObjectIndex < len(m.objects) {
-			return m.objects[m.selectedObjectIndex].Key
+		if m.s3Focus == focusObjects {
+			objects := m.filteredObjects()
+			if m.selectedObjectIndex < len(objects) {
+				return objects[m.selectedObjectIndex].Key
+			}
 		}
-		if m.s3Focus == focusBuckets && len(m.buckets) > 0 && m.selectedBucketIndex < len(m.buckets) {
-			return m.buckets[m.selectedBucketIndex].Name
+		if m.s3Focus == focusBuckets {
+			return m.selectedS3BucketName()
 		}
 	case panelSQS:
-		if m.sqsFocus == focusQueueSubs && len(m.queueSubscriptions) > 0 && m.selectedQueueSubIndex < len(m.queueSubscriptions) {
-			return m.queueSubscriptions[m.selectedQueueSubIndex].ARN
+		if m.sqsFocus == focusQueueSubs {
+			subs := m.filteredQueueSubs()
+			if m.selectedQueueSubIndex < len(subs) {
+				return subs[m.selectedQueueSubIndex].ARN
+			}
 		}
-		if len(m.queues) > 0 && m.selectedQueueIndex < len(m.queues) {
-			return m.queues[m.selectedQueueIndex].ARN
+		queues := m.filteredQueues()
+		if m.selectedQueueIndex < len(queues) {
+			return queues[m.selectedQueueIndex].ARN
 		}
 	case panelSNS:
-		if m.snsSubFocus == focusSubs && len(m.subscriptions) > 0 && m.selectedSubIndex < len(m.subscriptions) {
-			return m.subscriptions[m.selectedSubIndex].ARN
+		if m.snsSubFocus == focusSubs {
+			subs := m.filteredSubscriptions()
+			if m.selectedSubIndex < len(subs) {
+				return subs[m.selectedSubIndex].ARN
+			}
 		}
-		if len(m.topics) > 0 && m.selectedTopicIndex < len(m.topics) {
-			return m.topics[m.selectedTopicIndex].ARN
+		topics := m.filteredTopics()
+		if m.selectedTopicIndex < len(topics) {
+			return topics[m.selectedTopicIndex].ARN
 		}
 	case panelSecrets:
-		if m.secretsFocus == focusSecretVersions && len(m.secretVersions) > 0 && m.selectedSecretVersionIndex < len(m.secretVersions) {
-			return m.secretVersions[m.selectedSecretVersionIndex].VersionID
+		if m.secretsFocus == focusSecretVersions {
+			versions := m.filteredSecretVersions()
+			if m.selectedSecretVersionIndex < len(versions) {
+				return versions[m.selectedSecretVersionIndex].VersionID
+			}
 		}
-		if len(m.secrets) > 0 && m.selectedSecretIndex < len(m.secrets) {
-			return m.secrets[m.selectedSecretIndex].ARN
+		secrets := m.filteredSecrets()
+		if m.selectedSecretIndex < len(secrets) {
+			return secrets[m.selectedSecretIndex].ARN
 		}
 	}
 	return ""
@@ -502,8 +530,13 @@ func (m *Model) copyS3PathCmd() tea.Cmd {
 		return m.setStatusMessage("Nothing to copy")
 	}
 
-	if m.s3Focus == focusObjects && len(m.objects) > 0 && m.selectedObjectIndex < len(m.objects) {
-		path = fmt.Sprintf("s3://%s/%s", bucket, m.objects[m.selectedObjectIndex].Key)
+	if m.s3Focus == focusObjects {
+		objects := m.filteredObjects()
+		if m.selectedObjectIndex < len(objects) {
+			path = fmt.Sprintf("s3://%s/%s", bucket, objects[m.selectedObjectIndex].Key)
+		} else {
+			path = fmt.Sprintf("s3://%s", bucket)
+		}
 	} else {
 		path = fmt.Sprintf("s3://%s", bucket)
 	}

@@ -45,20 +45,22 @@ func (m *Model) configureInspectionViewport() {
 func (m Model) openInspectionCmd() tea.Cmd {
 	switch m.activeTab {
 	case panelSQS:
-		if len(m.queues) == 0 || m.selectedQueueIndex >= len(m.queues) {
+		queues := m.filteredQueues()
+		if len(queues) == 0 || m.selectedQueueIndex >= len(queues) {
 			return m.setStatusMessage("No queue selected")
 		}
-		queue := m.queues[m.selectedQueueIndex]
+		queue := queues[m.selectedQueueIndex]
 		return m.inspectQueueCmd(queue, append([]domain.SNSSubscription(nil), m.queueSubscriptions...))
 	case panelSNS:
-		if len(m.topics) == 0 || m.selectedTopicIndex >= len(m.topics) {
+		topics := m.filteredTopics()
+		if len(topics) == 0 || m.selectedTopicIndex >= len(topics) {
 			return m.setStatusMessage("No topic selected")
 		}
-		topic := m.topics[m.selectedTopicIndex]
-		subs := append([]domain.SNSSubscription(nil), m.subscriptions...)
+		topic := topics[m.selectedTopicIndex]
+		subs := append([]domain.SNSSubscription(nil), m.filteredSubscriptions()...)
 		managed := append([]domain.ManagedSubscription(nil), m.managedSubs...)
-		if m.snsSubFocus == focusSubs && m.selectedSubIndex < len(m.subscriptions) {
-			return m.inspectSubscriptionCmd(topic, m.subscriptions[m.selectedSubIndex], managed, subs)
+		if m.snsSubFocus == focusSubs && m.selectedSubIndex < len(subs) {
+			return m.inspectSubscriptionCmd(topic, subs[m.selectedSubIndex], managed, subs)
 		}
 		return m.inspectTopicCmd(topic, managed, subs)
 	default:
@@ -426,15 +428,22 @@ func wrapLines(text string, width int) []string {
 			lines = append(lines, "")
 			continue
 		}
-		for lipgloss.Width(line) > width {
-			cut := width
-			if cut > len(line) {
-				cut = len(line)
+		runes := []rune(line)
+		for len(runes) > 0 {
+			if lipgloss.Width(string(runes)) <= width {
+				lines = append(lines, string(runes))
+				break
 			}
-			lines = append(lines, strings.TrimSpace(line[:cut]))
-			line = strings.TrimSpace(line[cut:])
+			cut := len(runes)
+			if cut > width {
+				cut = width
+			}
+			for cut > 1 && lipgloss.Width(string(runes[:cut])) > width {
+				cut--
+			}
+			lines = append(lines, strings.TrimSpace(string(runes[:cut])))
+			runes = []rune(strings.TrimSpace(string(runes[cut:])))
 		}
-		lines = append(lines, line)
 	}
 	return lines
 }

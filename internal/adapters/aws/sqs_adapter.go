@@ -107,8 +107,12 @@ func (a *SQSAdapter) ListQueues(ctx context.Context, cfg *domain.AWSConfig) ([]d
 		sem := make(chan struct{}, 10)
 
 		for idx, qURL := range out.QueueUrls {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 			wg.Add(1)
-			sem <- struct{}{}
 			go func(i int, urlStr string) {
 				defer wg.Done()
 				defer func() { <-sem }()
@@ -120,6 +124,7 @@ func (a *SQSAdapter) ListQueues(ctx context.Context, cfg *domain.AWSConfig) ([]d
 					attrOut, innerErr = client.GetQueueAttributes(ctx, &sqs.GetQueueAttributesInput{
 						QueueUrl: aws.String(urlStr),
 						AttributeNames: []types.QueueAttributeName{
+							types.QueueAttributeNameQueueArn,
 							types.QueueAttributeNameApproximateNumberOfMessages,
 							types.QueueAttributeNameApproximateNumberOfMessagesDelayed,
 							types.QueueAttributeNameApproximateNumberOfMessagesNotVisible,
@@ -129,17 +134,21 @@ func (a *SQSAdapter) ListQueues(ctx context.Context, cfg *domain.AWSConfig) ([]d
 				})
 
 				var avail, delayed, notVis int
+				queueARN := domain.QueueARNFromURL(urlStr, cfg.Region)
 				if attrErr == nil && attrOut != nil {
 					avail, _ = strconv.Atoi(attrOut.Attributes[string(types.QueueAttributeNameApproximateNumberOfMessages)])
 					delayed, _ = strconv.Atoi(attrOut.Attributes[string(types.QueueAttributeNameApproximateNumberOfMessagesDelayed)])
 					notVis, _ = strconv.Atoi(attrOut.Attributes[string(types.QueueAttributeNameApproximateNumberOfMessagesNotVisible)])
+					if arn := strings.TrimSpace(attrOut.Attributes[string(types.QueueAttributeNameQueueArn)]); arn != "" {
+						queueARN = arn
+					}
 				}
 
 				ch <- qResult{
 					index: i,
 					queue: domain.SQSQueue{
 						URL:                urlStr,
-						ARN:                domain.QueueARNFromURL(urlStr, cfg.Region),
+						ARN:                queueARN,
 						Name:               name,
 						MessagesAvailable:  avail,
 						MessagesDelayed:    delayed,
@@ -314,7 +323,7 @@ func (a *SQSAdapter) CreateQueue(ctx context.Context, cfg *domain.AWSConfig, nam
 	if err != nil {
 		return "", fmt.Errorf("failed to create SQS queue: %w", err)
 	}
-	return *out.QueueUrl, nil
+	return aws.ToString(out.QueueUrl), nil
 }
 
 func (a *SQSAdapter) GetQueueAttributes(ctx context.Context, cfg *domain.AWSConfig, queueURL string, attributeNames []string) (map[string]string, error) {

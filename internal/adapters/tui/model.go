@@ -21,6 +21,8 @@ const (
 	panelSQS
 	panelSNS
 	panelSecrets
+	panelCloudWatch
+	panelEventBridge
 	panelConfig
 )
 
@@ -35,6 +37,12 @@ const (
 	focusQueueSubs
 	focusSecrets
 	focusSecretVersions
+	focusCWGroups
+	focusCWStreams
+	focusEBBuses
+	focusEBRules
+	focusSettingsFields
+	focusSettingsActions
 )
 
 type selectionContext string
@@ -72,6 +80,8 @@ type Model struct {
 	sqsPanelState
 	snsPanelState
 	secretsPanelState
+	cloudWatchPanelState
+	eventBridgePanelState
 
 	activeTab   activePanel
 	width       int
@@ -111,13 +121,31 @@ type Model struct {
 	importPathInput       textinput.Model
 	showSingleExportModal bool
 	singleExportPathInput textinput.Model
+	autoSnapshotChecked   bool
 	showProgress          bool
 	progress              progressBar
 	progressTracker       *progressTracker
 
-	settingsInputs   []textinput.Model
-	focusedInput     int
-	settingsEditMode bool
+	settingsInputs      []textinput.Model
+	focusedInput        int
+	settingsEditMode    bool
+	settingsFocus       focusArea
+	settingsActionIndex int
+
+	showServicesModal   bool
+	servicesModalList   []toggleOption
+	servicesModalCursor int
+	servicesModalErr    string
+
+	showSnapshotPathModal bool
+	snapshotPickerMode    int // 0 = browse folders, 1 = type custom path
+	snapshotPickerDir     string
+	snapshotPickerFile    string
+	snapshotPickerEntries []snapshotDirEntry
+	snapshotPickerCursor  int
+	snapshotPickerInput   textinput.Model
+	snapshotPickerLoading bool
+	snapshotPickerErr     string
 
 	showProfileModal         bool
 	profileList              []string
@@ -153,6 +181,9 @@ type Model struct {
 	serviceHealth       domain.ServiceHealth
 	healthChecked       bool
 	healthCheckInFlight bool
+	lastConnTestLatency time.Duration
+	lastConnTestAt      time.Time
+	lastConnTestErr     string
 }
 
 type multiDeleteKind int
@@ -214,6 +245,14 @@ func (m Model) anyModalOpen() bool {
 		m.showInspectionModal ||
 		m.showProfileModal ||
 		m.showProfileDeleteConfirm ||
+		m.showServicesModal ||
+		m.showSnapshotPathModal ||
+		m.showCWCreateGroupModal ||
+		m.showCWDeleteGroupConfirm ||
+		m.showCWEventsModal ||
+		m.showEBCreateBusModal ||
+		m.showEBDeleteBusConfirm ||
+		m.showEBPutEventModal ||
 		m.settingsEditMode ||
 		m.showCommandPalette ||
 		m.showMultiDeleteConfirm
@@ -230,6 +269,7 @@ type styles struct {
 	Card                lipgloss.Style
 	Cursor              lipgloss.Style
 	ToastSuccess        lipgloss.Style
+	ToastWarning        lipgloss.Style
 	ToastError          lipgloss.Style
 	ToastInfo           lipgloss.Style
 	Title               lipgloss.Style
@@ -406,11 +446,15 @@ func NewModel(awsUseCase *usecase.AWSUseCase, configUseCase *usecase.ConfigUseCa
 	singleExportInput.Placeholder = usecase.DefaultSnapshotPath()
 	singleExportInput.Width = 50
 
-	settingsInputs := make([]textinput.Model, 8)
+	settingsInputs := make([]textinput.Model, settingsFieldCount)
 	for i := range settingsInputs {
 		settingsInputs[i] = textinput.New()
-		settingsInputs[i].Width = 40
+		settingsInputs[i].Width = 44
 	}
+
+	snapshotPickerInput := textinput.New()
+	snapshotPickerInput.Placeholder = usecase.DefaultSnapshotPath()
+	snapshotPickerInput.Width = 52
 
 	profileCreateInput := textinput.New()
 	profileCreateInput.Placeholder = "profile-name"
@@ -469,12 +513,16 @@ func NewModel(awsUseCase *usecase.AWSUseCase, configUseCase *usecase.ConfigUseCa
 			secretFilter:           newFilterState(secretsFilterInput),
 			versionFilter:          newFilterState(secretsVersionFilterInput),
 		},
+		cloudWatchPanelState:  newCloudWatchPanelState(),
+		eventBridgePanelState: newEventBridgePanelState(),
 		styles:                 s,
 		helpSearchInput:        helpSearch,
 		exportPathInput:        exportInput,
 		importPathInput:        importInput,
 		singleExportPathInput:  singleExportInput,
 		settingsInputs:         settingsInputs,
+		settingsFocus:          focusSettingsFields,
+		snapshotPickerInput:    snapshotPickerInput,
 		loading:                true,
 		leftPanelRatio:         0.5,
 		showHelpModal:          false,

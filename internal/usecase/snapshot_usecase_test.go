@@ -32,6 +32,83 @@ func TestImportRejectsOversizedSnapshot(t *testing.T) {
 	}
 }
 
+func TestAutoRestoreIfClean_RestoresOnlyWhenEmptyAndLocal(t *testing.T) {
+	tmpDir := t.TempDir()
+	snapPath := filepath.Join(tmpDir, "monostack-snapshot.yaml")
+	snap := domain.AppProfile{
+		Version: 2,
+		Config: &domain.AWSConfig{
+			ServiceName:  "MiniStack",
+			EndpointURL:  "http://localhost:4566",
+			Region:       "us-east-1",
+			SnapshotPath: snapPath,
+		},
+		S3: []domain.S3BucketSnapshot{{Name: "restored-bucket"}},
+	}
+	raw, err := yaml.Marshal(&snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snapPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var createdBuckets []string
+	var existingBuckets []domain.S3Bucket
+	s3Mock := &mockS3Manager{
+		ListBucketsFunc: func(ctx context.Context, cfg *domain.AWSConfig) ([]domain.S3Bucket, error) {
+			return existingBuckets, nil
+		},
+		CreateBucketFunc: func(ctx context.Context, cfg *domain.AWSConfig, name string) error {
+			createdBuckets = append(createdBuckets, name)
+			existingBuckets = append(existingBuckets, domain.S3Bucket{Name: name})
+			return nil
+		},
+	}
+	sqsMock := &mockSQSManager{}
+	snsMock := &mockSNSManager{}
+	secMock := &mockSecretsManager{}
+
+	cfg := &domain.AWSConfig{
+		ServiceName:  "MiniStack",
+		EndpointURL:  "http://localhost:4566",
+		Region:       "us-east-1",
+		SnapshotPath: snapPath,
+	}
+	cfgStore := &mockConfigStore{
+		LoadFunc: func() (*domain.AWSConfig, error) { return cfg, nil },
+		SaveFunc: func(c *domain.AWSConfig) error { return nil },
+	}
+	subStore := &mockSubscriptionStore{}
+	cfgUC := NewConfigUseCaseWithSubscriptions(cfgStore, subStore)
+	awsUC := NewAWSUseCase(s3Mock, sqsMock, snsMock, secMock)
+	snapUC := NewSnapshotUseCase(awsUC, cfgUC)
+
+	// 1. Clean local stack -> auto-restores!
+	restoredPath, restored, err := snapUC.AutoRestoreIfClean(context.Background(), snapPath)
+	if err != nil || !restored || restoredPath != snapPath {
+		t.Fatalf("expected clean local stack to auto-restore, got path=%q restored=%v err=%v", restoredPath, restored, err)
+	}
+	if len(createdBuckets) != 1 || createdBuckets[0] != "restored-bucket" {
+		t.Fatalf("expected restored-bucket to be created, got %v", createdBuckets)
+	}
+
+	// 2. Non-empty stack -> skips auto-restore!
+	_, restored, err = snapUC.AutoRestoreIfClean(context.Background(), snapPath)
+	if err != nil || restored {
+		t.Fatalf("expected non-empty stack to skip auto-restore, got restored=%v err=%v", restored, err)
+	}
+
+	// 3. Real AWS Cloud endpoint -> NEVER auto-restores even if empty!
+	existingBuckets = nil
+	cfg.ServiceName = "AWS"
+	cfg.EndpointURL = ""
+	_, restored, err = snapUC.AutoRestoreIfClean(context.Background(), snapPath)
+	if err != nil || restored {
+		t.Fatalf("expected real AWS endpoint to never auto-restore, got restored=%v err=%v", restored, err)
+	}
+}
+
 type mockSubscriptionStore struct {
 	LoadFunc func() ([]domain.ManagedSubscription, error)
 	SaveFunc func([]domain.ManagedSubscription) error

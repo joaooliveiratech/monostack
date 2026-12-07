@@ -315,6 +315,46 @@ func (m *Model) refreshServiceHealthCmd() tea.Cmd {
 	return m.healthCheckAllCmd()
 }
 
+func (m *Model) testConnectionCmd(cfg *domain.AWSConfig) tea.Cmd {
+	if cfg == nil {
+		return func() tea.Msg {
+			return connectionTestResultMsg{Err: "no configuration loaded"}
+		}
+	}
+	cfgCopy := *cfg
+	return func() tea.Msg {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+
+		provider := providerName(&cfgCopy)
+		endpoint := strings.TrimSpace(cfgCopy.EndpointURL)
+		if endpoint == "" {
+			region := cfgCopy.Region
+			if region == "" {
+				region = "default region"
+			}
+			endpoint = "AWS (" + region + ")"
+		}
+		if cfgCopy.UseMock {
+			return connectionTestResultMsg{
+				Health:   domain.ServiceHealth{S3: true, SQS: true, SNS: true, Secrets: true},
+				Latency:  time.Since(start),
+				Provider: "Mock",
+				Endpoint: "local mock",
+			}
+		}
+
+		health := m.awsUseCase.HealthCheckAll(ctx, &cfgCopy)
+		return connectionTestResultMsg{
+			Health:   health,
+			Latency:  time.Since(start),
+			Provider: provider,
+			Endpoint: endpoint,
+		}
+	}
+}
+
 func (m *Model) loadS3BucketsCmd() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -456,37 +496,39 @@ func (m *Model) createS3FolderCmd(bucket, prefix string) tea.Cmd {
 }
 
 func (m *Model) downloadS3ObjectCmd(bucket, key string) tea.Cmd {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "."
+	}
+	destDir := filepath.Join(home, "Downloads", "monostack")
+	destPath := filepath.Join(destDir, filepath.Base(key))
+
+	var totalSize int64
+	for _, obj := range m.objects {
+		if obj.Key == key {
+			totalSize = obj.Size
+			break
+		}
+	}
+
+	opName := fmt.Sprintf("Downloading %s", filepath.Base(key))
+	tracker := &progressTracker{
+		operation: opName,
+		total:     totalSize,
+		destPath:  destPath,
+	}
+	m.progressTracker = tracker
+	m.showProgress = true
+	m.progress = newProgressBar(opName, m.width-4)
+	cfg := m.config
+	awsUC := m.awsUseCase
+
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-
-		home, err := os.UserHomeDir()
-		if err != nil {
-			home = "."
-		}
-		destDir := filepath.Join(home, "Downloads", "monostack")
-		destPath := filepath.Join(destDir, filepath.Base(key))
-
-		var totalSize int64
-		for _, obj := range m.objects {
-			if obj.Key == key {
-				totalSize = obj.Size
-				break
-			}
-		}
-
-		opName := fmt.Sprintf("Downloading %s", filepath.Base(key))
-		tracker := &progressTracker{
-			operation: opName,
-			total:     totalSize,
-			destPath:  destPath,
-		}
-		m.progressTracker = tracker
-		m.showProgress = true
-		m.progress = newProgressBar(opName, m.width-4)
-
 		go func() {
-			err := m.awsUseCase.DownloadS3Object(ctx, m.config, bucket, key, destPath)
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+
+			err := awsUC.DownloadS3Object(ctx, cfg, bucket, key, destPath)
 
 			tracker.mu.Lock()
 			tracker.done = true
@@ -503,32 +545,34 @@ func (m *Model) downloadS3ObjectCmd(bucket, key string) tea.Cmd {
 }
 
 func (m *Model) uploadS3ObjectCmd(bucket, filePath, key string) tea.Cmd {
+	expandedPath := expandPath(filePath)
+	var totalSize int64
+	if info, err := os.Stat(expandedPath); err == nil {
+		totalSize = info.Size()
+	}
+
+	opName := fmt.Sprintf("Uploading %s", filepath.Base(filePath))
+	tracker := &progressTracker{
+		operation: opName,
+		total:     totalSize,
+		destPath:  expandedPath,
+	}
+	m.progressTracker = tracker
+	m.showProgress = true
+	m.progress = newProgressBar(opName, m.width-4)
+	cfg := m.config
+	awsUC := m.awsUseCase
+
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-
-		expandedPath := expandPath(filePath)
-		var totalSize int64
-		if info, err := os.Stat(expandedPath); err == nil {
-			totalSize = info.Size()
-		}
-
-		opName := fmt.Sprintf("Uploading %s", filepath.Base(filePath))
-		tracker := &progressTracker{
-			operation: opName,
-			total:     totalSize,
-			destPath:  expandedPath,
-		}
-		m.progressTracker = tracker
-		m.showProgress = true
-		m.progress = newProgressBar(opName, m.width-4)
-
 		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+
 			var err error
 			if totalSize >= 5*1024*1024 {
-				err = m.awsUseCase.UploadS3ObjectMultipart(ctx, m.config, bucket, key, expandedPath)
+				err = awsUC.UploadS3ObjectMultipart(ctx, cfg, bucket, key, expandedPath)
 			} else {
-				err = m.awsUseCase.UploadS3Object(ctx, m.config, bucket, key, expandedPath)
+				err = awsUC.UploadS3Object(ctx, cfg, bucket, key, expandedPath)
 			}
 
 			tracker.mu.Lock()
@@ -1023,18 +1067,18 @@ func (m *Model) importSubscriptionsYamlContentCmd(yamlContent string, currentTop
 			if existing, ok := existingIndex[key]; ok && existing.ARN != "" {
 				routeRepaired := false
 				if !filterPolicyEqual(existing.FilterPolicy, filterPolicy) {
-					if filterPolicy == nil {
-
-					} else {
+					fpPayload := "{}"
+					if len(filterPolicy) > 0 {
 						fpJSON, marshalErr := json.Marshal(filterPolicy)
 						if marshalErr != nil {
 							return errMsg{Error: marshalErr}
 						}
-						if err := m.awsUseCase.SetSNSSubscriptionAttributes(ctx, m.config, existing.ARN, "FilterPolicy", string(fpJSON)); err != nil {
-							return errMsg{Error: fmt.Errorf("failed to update filter policy for %s: %w", entry.Topic, err)}
-						}
-						routeRepaired = true
+						fpPayload = string(fpJSON)
 					}
+					if err := m.awsUseCase.SetSNSSubscriptionAttributes(ctx, m.config, existing.ARN, "FilterPolicy", fpPayload); err != nil {
+						return errMsg{Error: fmt.Errorf("failed to update filter policy for %s: %w", srcTopicName, err)}
+					}
+					routeRepaired = true
 				}
 
 				if !strings.EqualFold(existing.FilterScope, normalizedScope) {
@@ -1152,6 +1196,26 @@ func (m *Model) importProfileCmd(rawPath string) tea.Cmd {
 	}
 }
 
+func (m *Model) autoRestoreLastSnapshotCmd() tea.Cmd {
+	snapUC := m.snapshotUseCase
+	rawPath := ""
+	if m.config != nil {
+		rawPath = m.config.SnapshotPath
+	}
+	return func() tea.Msg {
+		if snapUC == nil {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		restoredPath, restored, err := snapUC.AutoRestoreIfClean(ctx, expandPath(rawPath))
+		if err != nil || !restored {
+			return nil
+		}
+		return autoSnapshotRestoredMsg{Path: restoredPath}
+	}
+}
+
 func (m Model) canSingleExport() bool {
 	if m.anyModalOpen() {
 		return false
@@ -1175,13 +1239,85 @@ func expandPath(p string) string {
 	return p
 }
 
+func (m *Model) loadSnapshotDirCmd(rawDir string) tea.Cmd {
+	return func() tea.Msg {
+		dir := strings.TrimSpace(expandPath(rawDir))
+		if dir == "" {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				dir = home
+			} else {
+				dir = "."
+			}
+		}
+
+		// If the user passed a file path (e.g. ~/.config/monostack/monostack-snapshot.yaml), browse its parent dir.
+		info, err := os.Stat(dir)
+		if err != nil {
+			parent := filepath.Dir(dir)
+			if pInfo, pErr := os.Stat(parent); pErr == nil && pInfo.IsDir() {
+				dir = parent
+			} else if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+				dir = home
+			}
+		} else if !info.IsDir() {
+			dir = filepath.Dir(dir)
+		}
+
+		if abs, absErr := filepath.Abs(dir); absErr == nil {
+			dir = abs
+		}
+
+		dirEntries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			return snapshotDirLoadedMsg{Dir: dir, Err: readErr}
+		}
+
+		entries := []snapshotDirEntry{
+			{Name: "Use this directory", Path: dir, IsUse: true},
+		}
+
+		parent := filepath.Dir(dir)
+		if parent != dir {
+			entries = append(entries, snapshotDirEntry{
+				Name: ".. (parent folder)",
+				Path: parent,
+				IsUp: true,
+			})
+		}
+
+		// Collect subdirectories (skip hidden folders except .config).
+		var subdirs []snapshotDirEntry
+		for _, de := range dirEntries {
+			if !de.IsDir() {
+				continue
+			}
+			name := de.Name()
+			if strings.HasPrefix(name, ".") && name != ".config" {
+				continue
+			}
+			subdirs = append(subdirs, snapshotDirEntry{
+				Name: name + "/",
+				Path: filepath.Join(dir, name),
+			})
+		}
+		entries = append(entries, subdirs...)
+
+		return snapshotDirLoadedMsg{Dir: dir, Entries: entries}
+	}
+}
+
 func s3CacheKey(bucket, prefix string) string {
 	return bucket + "|" + prefix
 }
 
 func (m *Model) clearS3BucketCache(bucket string) {
+	if bucket == "" {
+		clear(m.s3ObjectsCache)
+		return
+	}
+	prefix := bucket + "|"
 	for k := range m.s3ObjectsCache {
-		if len(k) > len(bucket) && k[:len(bucket)+1] == bucket+"|" {
+		if strings.HasPrefix(k, prefix) {
 			delete(m.s3ObjectsCache, k)
 		}
 	}
@@ -1283,18 +1419,16 @@ func (m *Model) exportSingleResourceCmd(rawPath string) tea.Cmd {
 
 		switch m.activeTab {
 		case panelS3:
-			bucketName := ""
-			if m.selectedBucketIndex < len(m.buckets) {
-				bucketName = m.buckets[m.selectedBucketIndex].Name
-			}
+			bucketName := m.selectedS3BucketName()
 			if bucketName == "" {
 				return errMsg{Error: fmt.Errorf("no bucket selected")}
 			}
 			snapshot, err = m.snapshotUseCase.ExportS3Bucket(ctx, m.config, bucketName)
 		case panelSQS:
 			queueName := ""
-			if m.selectedQueueIndex < len(m.queues) {
-				queueName = m.queues[m.selectedQueueIndex].Name
+			queues := m.filteredQueues()
+			if m.selectedQueueIndex < len(queues) {
+				queueName = queues[m.selectedQueueIndex].Name
 			}
 			if queueName == "" {
 				return errMsg{Error: fmt.Errorf("no queue selected")}
@@ -1302,8 +1436,9 @@ func (m *Model) exportSingleResourceCmd(rawPath string) tea.Cmd {
 			snapshot, err = m.snapshotUseCase.ExportSQSQueue(ctx, m.config, queueName)
 		case panelSNS:
 			topicARN := ""
-			if m.selectedTopicIndex < len(m.topics) {
-				topicARN = m.topics[m.selectedTopicIndex].ARN
+			topics := m.filteredTopics()
+			if m.selectedTopicIndex < len(topics) {
+				topicARN = topics[m.selectedTopicIndex].ARN
 			}
 			if topicARN == "" {
 				return errMsg{Error: fmt.Errorf("no topic selected")}
@@ -1311,8 +1446,9 @@ func (m *Model) exportSingleResourceCmd(rawPath string) tea.Cmd {
 			snapshot, err = m.snapshotUseCase.ExportSNSTopic(ctx, m.config, topicARN)
 		case panelSecrets:
 			secretID := ""
-			if m.selectedSecretIndex < len(m.secrets) {
-				secretID = m.secrets[m.selectedSecretIndex].ARN
+			secrets := m.filteredSecrets()
+			if m.selectedSecretIndex < len(secrets) {
+				secretID = secrets[m.selectedSecretIndex].ARN
 			}
 			if secretID == "" {
 				return errMsg{Error: fmt.Errorf("no secret selected")}
@@ -1408,113 +1544,93 @@ func (m *Model) pushToastCmd(message string, t ToastType) tea.Cmd {
 func (m *Model) executeMultiDeleteCmd() tea.Cmd {
 	m.showMultiDeleteConfirm = false
 	m.loading = true
-	count := m.multiSelectCountForPanel()
 	kind := m.multiDeleteKind
+	cfg := m.config
+	awsUC := m.awsUseCase
+
+	// Snapshot targets on the main event loop to avoid data races with the background command.
+	type deleteTarget struct {
+		id    string
+		label string
+	}
+	var targets []deleteTarget
+	bucket := m.selectedS3BucketName()
+
+	switch kind {
+	case multiDelS3Buckets:
+		buckets := m.filteredBuckets()
+		for idx := range m.s3MultiSelected {
+			if idx >= 0 && idx < len(buckets) {
+				targets = append(targets, deleteTarget{id: buckets[idx].Name, label: buckets[idx].Name})
+			}
+		}
+	case multiDelS3Objects:
+		objects := m.filteredObjects()
+		for idx := range m.s3ObjectsMultiSelected {
+			if idx >= 0 && idx < len(objects) {
+				targets = append(targets, deleteTarget{id: objects[idx].Key, label: bucket + "/" + objects[idx].Key})
+			}
+		}
+	case multiDelSQSQueues:
+		queues := m.filteredQueues()
+		for idx := range m.sqsMultiSelected {
+			if idx >= 0 && idx < len(queues) {
+				targets = append(targets, deleteTarget{id: queues[idx].URL, label: queues[idx].Name})
+			}
+		}
+	case multiDelSNSTopics:
+		topics := m.filteredTopics()
+		for idx := range m.snsMultiSelected {
+			if idx >= 0 && idx < len(topics) {
+				targets = append(targets, deleteTarget{id: topics[idx].ARN, label: topics[idx].Name})
+			}
+		}
+	case multiDelSecrets:
+		secrets := m.filteredSecrets()
+		for idx := range m.secretsMultiSelected {
+			if idx >= 0 && idx < len(secrets) {
+				targets = append(targets, deleteTarget{id: secrets[idx].ARN, label: secrets[idx].Name})
+			}
+		}
+	}
 
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
-		switch kind {
-		case multiDelS3Buckets:
-			deleted := 0
-			for idx := range m.s3MultiSelected {
-				if idx < len(m.buckets) {
-					if err := m.awsUseCase.DeleteS3Bucket(ctx, m.config, m.buckets[idx].Name); err != nil {
-						m.appendCommandLog("batch delete", m.buckets[idx].Name, "failed", err)
-						continue
-					}
-					m.appendCommandLog("batch delete", m.buckets[idx].Name, "deleted", nil)
-					deleted++
-				}
-			}
-			m.clearMultiSelect()
-			m.buckets = nil
-			m.selectedBucketIndex = 0
-			m.s3Focus = focusBuckets
-			m.clearS3BucketCache("")
-			return tea.Batch(m.loadS3BucketsCmd(), func() tea.Msg {
-				return statusMsg{Message: fmt.Sprintf("Deleted %d bucket(s)", deleted)}
-			})
+		var deleted, failed int
+		var logs []CommandLogEntry
 
-		case multiDelS3Objects:
-			deleted := 0
-			bucket := ""
-			if m.selectedBucketIndex < len(m.buckets) {
-				bucket = m.buckets[m.selectedBucketIndex].Name
+		for _, target := range targets {
+			var err error
+			switch kind {
+			case multiDelS3Buckets:
+				err = awsUC.DeleteS3Bucket(ctx, cfg, target.id)
+			case multiDelS3Objects:
+				err = awsUC.DeleteS3Object(ctx, cfg, bucket, target.id)
+			case multiDelSQSQueues:
+				err = awsUC.DeleteSQSQueue(ctx, cfg, target.id)
+			case multiDelSNSTopics:
+				err = awsUC.DeleteSNSTopic(ctx, cfg, target.id)
+			case multiDelSecrets:
+				err = awsUC.DeleteSecret(ctx, cfg, target.id, 7, false)
 			}
-			for idx := range m.s3ObjectsMultiSelected {
-				if idx < len(m.objects) {
-					if err := m.awsUseCase.DeleteS3Object(ctx, m.config, bucket, m.objects[idx].Key); err != nil {
-						m.appendCommandLog("batch delete", bucket+"/"+m.objects[idx].Key, "failed", err)
-						continue
-					}
-					m.appendCommandLog("batch delete", bucket+"/"+m.objects[idx].Key, "deleted", nil)
-					deleted++
-				}
-			}
-			m.clearMultiSelect()
-			m.clearS3BucketCache(bucket)
-			m.s3ObjectsLoadedFor = ""
-			return tea.Batch(m.loadS3ObjectsCmd(bucket), func() tea.Msg {
-				return statusMsg{Message: fmt.Sprintf("Deleted %d object(s)", deleted)}
-			})
 
-		case multiDelSQSQueues:
-			deleted := 0
-			for idx := range m.sqsMultiSelected {
-				if idx < len(m.queues) {
-					q := m.queues[idx]
-					if err := m.awsUseCase.DeleteSQSQueue(ctx, m.config, q.URL); err != nil {
-						m.appendCommandLog("batch delete", q.Name, "failed", err)
-						continue
-					}
-					m.appendCommandLog("batch delete", q.Name, "deleted", nil)
-					deleted++
-				}
+			if err != nil {
+				failed++
+				logs = append(logs, CommandLogEntry{Time: time.Now(), Action: "batch delete", Target: target.label, Output: "failed", Error: err})
+			} else {
+				deleted++
+				logs = append(logs, CommandLogEntry{Time: time.Now(), Action: "batch delete", Target: target.label, Output: "deleted"})
 			}
-			m.clearMultiSelect()
-			return tea.Batch(m.loadSQSQueuesCmd(), func() tea.Msg {
-				return statusMsg{Message: fmt.Sprintf("Deleted %d queue(s)", deleted)}
-			})
-
-		case multiDelSNSTopics:
-			deleted := 0
-			for idx := range m.snsMultiSelected {
-				if idx < len(m.topics) {
-					t := m.topics[idx]
-					if err := m.awsUseCase.DeleteSNSTopic(ctx, m.config, t.ARN); err != nil {
-						m.appendCommandLog("batch delete", t.Name, "failed", err)
-						continue
-					}
-					m.appendCommandLog("batch delete", t.Name, "deleted", nil)
-					deleted++
-				}
-			}
-			m.clearMultiSelect()
-			return tea.Batch(m.loadSNSTopicsCmd(), func() tea.Msg {
-				return statusMsg{Message: fmt.Sprintf("Deleted %d topic(s)", deleted)}
-			})
-
-		case multiDelSecrets:
-			deleted := 0
-			for idx := range m.secretsMultiSelected {
-				if idx < len(m.secrets) {
-					s := m.secrets[idx]
-					if err := m.awsUseCase.DeleteSecret(ctx, m.config, s.ARN, 7, false); err != nil {
-						m.appendCommandLog("batch delete", s.Name, "failed", err)
-						continue
-					}
-					m.appendCommandLog("batch delete", s.Name, "deleted", nil)
-					deleted++
-				}
-			}
-			m.clearMultiSelect()
-			return tea.Batch(m.loadSecretsCmd(), func() tea.Msg {
-				return statusMsg{Message: fmt.Sprintf("Deleted %d secret(s)", deleted)}
-			})
 		}
-		_ = count
-		return nil
+
+		return multiDeleteCompletedMsg{
+			Kind:    kind,
+			Bucket:  bucket,
+			Deleted: deleted,
+			Failed:  failed,
+			Logs:    logs,
+		}
 	}
 }

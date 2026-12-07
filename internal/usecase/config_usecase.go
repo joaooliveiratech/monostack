@@ -52,3 +52,17 @@ func (uc *ConfigUseCase) SaveSubscriptions(subs []domain.ManagedSubscription) er
 	}
 	return uc.subscriptionStore.SaveAll(subs)
 }
+
+func (uc *ConfigUseCase) ConfigPath() string {
+	if p, ok := uc.store.(domain.PathProvider); ok {
+		return p.Path()
+	}
+	return ""
+}
+
+func (uc *ConfigUseCase) SubscriptionsPath() string {
+	if p, ok := uc.subscriptionStore.(domain.PathProvider); ok {
+		return p.Path()
+	}
+	return ""
+}
