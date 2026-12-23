@@ -50,11 +50,24 @@ func (m Model) View() string {
 	}
 
 	if m.showProgress && m.width > 0 {
-		progressView := m.progress.view(m.themeColors())
-		view += "\n" + lipgloss.NewStyle().
-			Width(m.width).
+		tc := m.themeColors()
+		progressView := m.progress.view(tc)
+		barBox := lipgloss.NewStyle().
+			Background(lipgloss.Color(tc.Raised)).
+			Foreground(lipgloss.Color(tc.Fg)).
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(tc.Cyan)).
 			Padding(0, 1).
 			Render(progressView)
+		barH := lipgloss.Height(barBox)
+		barW := lipgloss.Width(barBox)
+		startRow := m.height - lipgloss.Height(footer) - barH - 1
+		minRow := lipgloss.Height(header) + lipgloss.Height(tabBar)
+		if startRow < minRow {
+			startRow = minRow
+		}
+		startCol := max(0, (m.width-barW)/2)
+		view = overlayString(view, barBox, startRow, startCol)
 	}
 
 	tc := m.themeColors()

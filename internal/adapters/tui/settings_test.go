@@ -505,5 +505,61 @@ func TestTabBar_ScalableSingleLineAndSlidingWindow(t *testing.T) {
 	}
 }
 
+func TestSnapshotModals_ExportOptionsAndImportPreview(t *testing.T) {
+	m := newTestSettingsModel()
+	m.width = 120
+	m.height = 40
+
+	// Open Export modal via settingsActionExport -> defaults to Structure only (.yaml)
+	m.executeSettingsAction(settingsActionExport)
+	if !m.showExportModal {
+		t.Fatalf("expected Save Snapshot modal to open")
+	}
+	if m.exportModalFocus != 0 || m.exportOptions.IncludeS3Content {
+		t.Fatalf("expected default export mode to be Structure only, got focus=%d opts=%+v", m.exportModalFocus, m.exportOptions)
+	}
+	m.exportPathInput.SetValue("/tmp/my-stack.yaml")
+
+	// Tab switches to Full backup (.tar.gz) and updates extension automatically
+	res, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = res.(Model)
+	if m.exportModalFocus != 1 || !m.exportOptions.Archive || !m.exportOptions.IncludeS3Content {
+		t.Fatalf("expected Tab to switch to Full backup (.tar.gz), got focus=%d opts=%+v", m.exportModalFocus, m.exportOptions)
+	}
+	if !strings.HasSuffix(m.exportPathInput.Value(), ".tar.gz") {
+		t.Fatalf("expected path to auto-switch to .tar.gz, got %q", m.exportPathInput.Value())
+	}
+
+	view := m.renderExportProfileModal()
+	if !strings.Contains(view, "Structure only") || !strings.Contains(view, "Full backup") {
+		t.Fatalf("expected simplified Save Snapshot modes to render")
+	}
+
+	// Tab again switches back to Structure only (.yaml)
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = res.(Model)
+	if m.exportModalFocus != 0 || !strings.HasSuffix(m.exportPathInput.Value(), ".yaml") {
+		t.Fatalf("expected second Tab to switch back to .yaml, got focus=%d path=%q", m.exportModalFocus, m.exportPathInput.Value())
+	}
+
+	// Esc closes Export modal
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = res.(Model)
+	if m.showExportModal {
+		t.Fatalf("expected Esc to close Save Snapshot modal")
+	}
+
+	// Open Import modal and verify preview renders cleanly
+	m.executeSettingsAction(settingsActionImport)
+	if !m.showImportModal {
+		t.Fatalf("expected Load Snapshot modal to open")
+	}
+	importView := m.renderImportProfileModal()
+	if !strings.Contains(importView, ".tar.gz") {
+		t.Fatalf("expected simplified Load Snapshot modal subtitle")
+	}
+}
+
+
 
 

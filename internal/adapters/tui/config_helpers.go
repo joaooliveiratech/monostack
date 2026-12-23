@@ -475,8 +475,8 @@ func (m Model) settingsQuickActions() []settingsQuickAction {
 		{Kind: settingsActionPreset, Key: "P", Label: "Cycle preset", Hint: m.nextPresetName()},
 		{Kind: settingsActionProfiles, Key: "p", Label: "Manage profiles", Hint: m.activeProfileLabel()},
 		{Kind: settingsActionTheme, Key: "T", Label: "Switch theme", Hint: themeLabel(m.currentTheme())},
-		{Kind: settingsActionExport, Key: "E", Label: "Export snapshot", Hint: "YAML backup"},
-		{Kind: settingsActionImport, Key: "L", Label: "Load snapshot", Hint: "YAML restore"},
+		{Kind: settingsActionExport, Key: "E", Label: "Export snapshot", Hint: "YAML / .tar.gz"},
+		{Kind: settingsActionImport, Key: "L", Label: "Load snapshot", Hint: "YAML / .tar.gz"},
 	}
 }
 
@@ -577,7 +577,17 @@ func (m *Model) executeSettingsAction(kind settingsActionKind) tea.Cmd {
 		if m.config != nil && strings.TrimSpace(m.config.SnapshotPath) != "" {
 			snapPath = m.config.SnapshotPath
 		}
-		m.exportPathInput.SetValue(snapPath)
+		displayPath := shortenHomePath(snapPath)
+		lower := strings.ToLower(strings.TrimSpace(displayPath))
+		if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+			m.exportOptions = usecase.ArchiveSnapshotExportOptions()
+			m.exportModalFocus = 1 // 1 = Full backup (.tar.gz)
+		} else {
+			m.exportOptions = usecase.StructureSnapshotExportOptions()
+			m.exportModalFocus = 0 // 0 = Structure only (.yaml)
+		}
+		m.exportPathInput.SetValue(displayPath)
+		m.exportPathInput.CursorEnd()
 		m.showExportModal = true
 		m.exportPathInput.Focus()
 		return nil
@@ -586,7 +596,8 @@ func (m *Model) executeSettingsAction(kind settingsActionKind) tea.Cmd {
 		if m.config != nil && strings.TrimSpace(m.config.SnapshotPath) != "" {
 			snapPath = m.config.SnapshotPath
 		}
-		m.importPathInput.SetValue(snapPath)
+		m.importPathInput.SetValue(shortenHomePath(snapPath))
+		m.importPathInput.CursorEnd()
 		m.showImportModal = true
 		m.importPathInput.Focus()
 		return nil

@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/joaooliveiratech/monostack/internal/domain"
+	"github.com/joaooliveiratech/monostack/internal/usecase"
 )
 
 func pluralize(count int, singular, plural string) string {
@@ -2105,24 +2106,229 @@ func (m Model) renderSqsSubDeleteConfirmModal() string {
 	)
 }
 
+func (m *Model) setExportMode(mode int) {
+	cur := strings.TrimSpace(m.exportPathInput.Value())
+	if mode == 1 {
+		m.exportModalFocus = 1
+		m.exportOptions = usecase.ArchiveSnapshotExportOptions()
+		if cur != "" {
+			lower := strings.ToLower(cur)
+			switch {
+			case strings.HasSuffix(lower, ".yaml.gz"):
+				cur = cur[:len(cur)-8] + ".tar.gz"
+			case strings.HasSuffix(lower, ".yml.gz"):
+				cur = cur[:len(cur)-7] + ".tar.gz"
+			case strings.HasSuffix(lower, ".yaml"):
+				cur = cur[:len(cur)-5] + ".tar.gz"
+			case strings.HasSuffix(lower, ".yml"):
+				cur = cur[:len(cur)-4] + ".tar.gz"
+			case !strings.HasSuffix(lower, ".tar.gz") && !strings.HasSuffix(lower, ".tgz"):
+				cur = cur + ".tar.gz"
+			}
+			m.exportPathInput.SetValue(cur)
+			m.exportPathInput.CursorEnd()
+		}
+		return
+	}
+
+	m.exportModalFocus = 0
+	m.exportOptions = usecase.StructureSnapshotExportOptions()
+	if cur != "" {
+		lower := strings.ToLower(cur)
+		switch {
+		case strings.HasSuffix(lower, ".tar.gz"):
+			cur = cur[:len(cur)-7] + ".yaml"
+		case strings.HasSuffix(lower, ".tgz"):
+			cur = cur[:len(cur)-4] + ".yaml"
+		case strings.HasSuffix(lower, ".yaml.gz"):
+			cur = cur[:len(cur)-3]
+		case strings.HasSuffix(lower, ".yml.gz"):
+			cur = cur[:len(cur)-3]
+		}
+		m.exportPathInput.SetValue(cur)
+		m.exportPathInput.CursorEnd()
+	}
+}
+
+func formatSnapshotFormatLabel(info usecase.SnapshotFileInfo) string {
+	switch info.Format {
+	case "tar.gz":
+		return "Archive (.tar.gz)"
+	case "yaml.gz":
+		return "Gzip YAML"
+	default:
+		return "YAML"
+	}
+}
+
+func formatSnapshotStatsSummary(prefix, path string, stats *usecase.SnapshotStats) string {
+	shortPath := shortenHomePath(path)
+	if stats == nil {
+		return fmt.Sprintf("%s: %s", prefix, shortPath)
+	}
+	var parts []string
+	if stats.Buckets > 0 || stats.Objects > 0 {
+		if stats.Objects > 0 {
+			parts = append(parts, fmt.Sprintf("%d S3 (%d obj)", stats.Buckets, stats.Objects))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d S3", stats.Buckets))
+		}
+	}
+	if stats.Queues > 0 {
+		parts = append(parts, fmt.Sprintf("%d SQS", stats.Queues))
+	}
+	if stats.Topics > 0 {
+		parts = append(parts, fmt.Sprintf("%d SNS", stats.Topics))
+	}
+	if stats.Secrets > 0 {
+		parts = append(parts, fmt.Sprintf("%d Secrets", stats.Secrets))
+	}
+
+	sizeMeta := humanBytes(stats.Bytes)
+	if stats.Compressed {
+		sizeMeta += " compressed"
+	}
+	dur := stats.Duration.Round(10 * time.Millisecond)
+	if len(parts) == 0 {
+		return fmt.Sprintf("%s (%s, %s) → %s", prefix, sizeMeta, dur, shortPath)
+	}
+	return fmt.Sprintf("%s (%s, %s) · %s", prefix, sizeMeta, dur, strings.Join(parts, ", "))
+}
+
 func (m Model) renderExportProfileModal() string {
-	return m.renderInputModal(
-		"Save Snapshot",
-		"Save config, S3, SQS, SNS, and Secrets state to YAML",
-		"Destination folder or file:",
-		m.exportPathInput.View(),
-		"save",
-	)
+	tc := m.themeColors()
+	bg := lipgloss.Color(tc.Raised)
+	modalW := min(68, max(52, m.width-10))
+
+	titleStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Cyan)).Bold(true)
+	subStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Subtle))
+	sectionStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Cyan)).Bold(true)
+	warnStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Warning))
+	okStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Success))
+	blank := m.renderModalLine("", modalW)
+
+	var b strings.Builder
+	b.WriteString(m.renderModalLine(titleStyle.Render("Save Snapshot"), modalW) + "\n")
+	b.WriteString(m.renderModalLine(subStyle.Render(truncateToWidth("Save local stack state for quick restore", modalW)), modalW) + "\n")
+	b.WriteString(m.renderModalDivider(modalW) + "\n")
+	b.WriteString(blank + "\n")
+
+	b.WriteString(m.renderModalLine(sectionStyle.Render("Mode"), modalW) + "\n")
+	type modeRow struct {
+		title string
+		desc  string
+		on    bool
+	}
+	modes := []modeRow{
+		{title: "Structure only", desc: "buckets, queues, topics & secrets · fast YAML", on: m.exportModalFocus == 0},
+		{title: "Full backup", desc: "structure + S3 object files · compact .tar.gz", on: m.exportModalFocus == 1},
+	}
+	for _, mr := range modes {
+		rowBg := bg
+		dot := "○ "
+		dotColor := lipgloss.Color(tc.Subtle)
+		if mr.on {
+			rowBg = lipgloss.Color(tc.Selected)
+			dot = "● "
+			dotColor = lipgloss.Color(tc.Cyan)
+		}
+		dStyle := lipgloss.NewStyle().Background(rowBg).Foreground(dotColor).Bold(mr.on)
+		tStyle := lipgloss.NewStyle().Background(rowBg).Foreground(lipgloss.Color(tc.Fg)).Bold(mr.on)
+		hStyle := lipgloss.NewStyle().Background(rowBg).Foreground(lipgloss.Color(tc.Subtle))
+
+		left := lipgloss.NewStyle().Background(rowBg).Render(" ") + dStyle.Render(dot) + tStyle.Render(padRight(mr.title, 16))
+		hint := hStyle.Render(truncateToWidth(mr.desc, max(10, modalW-21)))
+		line := left + hint
+		if mr.on {
+			pad := max(0, modalW-lipgloss.Width(line))
+			line += lipgloss.NewStyle().Background(rowBg).Render(strings.Repeat(" ", pad))
+		}
+		b.WriteString(m.renderModalLine(line, modalW) + "\n")
+	}
+
+	b.WriteString(blank + "\n")
+	b.WriteString(m.renderModalLine(sectionStyle.Render("Destination"), modalW) + "\n")
+	inputBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(tc.Cyan)).
+		Background(lipgloss.Color(tc.Surface)).
+		Padding(0, 1).
+		Width(modalW - 4).
+		Render(m.exportPathInput.View())
+	for _, line := range strings.Split(inputBox, "\n") {
+		b.WriteString(m.renderModalLine(line, modalW) + "\n")
+	}
+
+	rawVal := strings.TrimSpace(m.exportPathInput.Value())
+	if rawVal != "" {
+		info := usecase.InspectSnapshotFile(expandPath(rawVal))
+		if info.Exists && !info.IsDir {
+			b.WriteString(m.renderModalLine(warnStyle.Render(fmt.Sprintf("● Overwrites existing %s (%s)", formatSnapshotFormatLabel(info), humanBytes(info.Size))), modalW) + "\n")
+		} else {
+			b.WriteString(m.renderModalLine(okStyle.Render("● New snapshot file"), modalW) + "\n")
+		}
+	}
+
+	b.WriteString(blank + "\n")
+	b.WriteString(m.renderModalDivider(modalW) + "\n")
+	b.WriteString(m.renderModalFooterHints(modalW, "Tab", "switch mode", "Enter", "save", "Esc", "cancel"))
+	return b.String()
 }
 
 func (m Model) renderImportProfileModal() string {
-	return m.renderInputModal(
-		"Load Snapshot",
-		"Restore and apply a previously saved snapshot",
-		"Snapshot file path:",
-		m.importPathInput.View(),
-		"load",
-	)
+	tc := m.themeColors()
+	bg := lipgloss.Color(tc.Raised)
+	modalW := min(68, max(52, m.width-10))
+
+	titleStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Cyan)).Bold(true)
+	subStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Subtle))
+	sectionStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Cyan)).Bold(true)
+	okStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Success)).Bold(true)
+	warnStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Warning))
+	fgStyle := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(tc.Fg))
+	blank := m.renderModalLine("", modalW)
+
+	var b strings.Builder
+	b.WriteString(m.renderModalLine(titleStyle.Render("Load Snapshot"), modalW) + "\n")
+	b.WriteString(m.renderModalLine(subStyle.Render(truncateToWidth("Restore from .yaml, .yaml.gz, or .tar.gz archive", modalW)), modalW) + "\n")
+	b.WriteString(m.renderModalDivider(modalW) + "\n")
+	b.WriteString(blank + "\n")
+
+	b.WriteString(m.renderModalLine(sectionStyle.Render("Snapshot File"), modalW) + "\n")
+	inputBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(tc.Cyan)).
+		Background(lipgloss.Color(tc.Surface)).
+		Padding(0, 1).
+		Width(modalW - 4).
+		Render(m.importPathInput.View())
+	for _, line := range strings.Split(inputBox, "\n") {
+		b.WriteString(m.renderModalLine(line, modalW) + "\n")
+	}
+
+	b.WriteString(blank + "\n")
+	rawVal := strings.TrimSpace(m.importPathInput.Value())
+	info := usecase.InspectSnapshotFile(expandPath(rawVal))
+	if rawVal == "" {
+		b.WriteString(m.renderModalLine(subStyle.Render("Enter a path to a .yaml, .yaml.gz, or .tar.gz snapshot"), modalW) + "\n")
+	} else if !info.Exists {
+		b.WriteString(m.renderModalLine(warnStyle.Render("⚠ File not found: "+truncateToWidth(shortenHomePath(info.Path), modalW-20)), modalW) + "\n")
+	} else if info.IsDir {
+		b.WriteString(m.renderModalLine(warnStyle.Render("⚠ Path is a directory — specify a snapshot file"), modalW) + "\n")
+	} else {
+		modStr := info.ModTime.Format("2006-01-02 15:04")
+		statusLine := okStyle.Render("● Ready") +
+			fgStyle.Render(fmt.Sprintf("  %s  ·  %s  ·  %s", humanBytes(info.Size), formatSnapshotFormatLabel(info), modStr))
+		b.WriteString(m.renderModalLine(statusLine, modalW) + "\n")
+		if info.Format == "yaml" && info.Size > 20*1024*1024 {
+			b.WriteString(m.renderModalLine(subStyle.Render("Tip: re-export as Structure-only or .tar.gz to shrink this file"), modalW) + "\n")
+		}
+	}
+
+	b.WriteString(blank + "\n")
+	b.WriteString(m.renderModalDivider(modalW) + "\n")
+	b.WriteString(m.renderModalFooterHints(modalW, "Enter", "load", "Esc", "cancel"))
+	return b.String()
 }
 
 func (m Model) renderSingleExportModal() string {

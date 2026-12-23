@@ -284,7 +284,7 @@ func (a *S3Adapter) UploadObject(ctx context.Context, cfg *domain.AWSConfig, buc
 	defer file.Close()
 
 	if size >= multipartMinThreshold {
-		return a.uploadMultipart(ctx, cfg, client, bucket, key, file, size)
+		return a.uploadMultipart(ctx, cfg, client, bucket, key, file, size, nil)
 	}
 
 	if err := putFileWithRetry(ctx, client, bucket, key, file, nil); err != nil {
@@ -297,10 +297,12 @@ func (a *S3Adapter) UploadObjectMultipart(ctx context.Context, cfg *domain.AWSCo
 	return a.UploadObject(ctx, cfg, bucket, key, filePath)
 }
 
-func (a *S3Adapter) uploadMultipart(ctx context.Context, cfg *domain.AWSConfig, client *s3.Client, bucket, key string, file *os.File, size int64) error {
+func (a *S3Adapter) uploadMultipart(ctx context.Context, cfg *domain.AWSConfig, client *s3.Client, bucket, key string, file *os.File, size int64, metadata map[string]string) error {
 	createOut, err := client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
+		Bucket:      aws.String(bucket),
+		Key:         aws.String(key),
+		ContentType: detectContentType(key),
+		Metadata:    metadata,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create multipart upload: %w", err)
@@ -375,11 +377,15 @@ func (a *S3Adapter) UploadObjectWithMetadata(ctx context.Context, cfg *domain.AW
 		return fmt.Errorf("failed to get S3 client: %w", err)
 	}
 
-	file, _, err := openLocalFileForUpload(filePath)
+	file, size, err := openLocalFileForUpload(filePath)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+
+	if size >= multipartMinThreshold {
+		return a.uploadMultipart(ctx, cfg, client, bucket, key, file, size, metadata)
+	}
 
 	if err := putFileWithRetry(ctx, client, bucket, key, file, metadata); err != nil {
 		return fmt.Errorf("failed to upload object with metadata: %w", err)

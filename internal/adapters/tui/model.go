@@ -119,6 +119,9 @@ type Model struct {
 	showImportModal       bool
 	exportPathInput       textinput.Model
 	importPathInput       textinput.Model
+	exportOptions         usecase.SnapshotExportOptions
+	exportModalFocus      int // 0 = path input, 1 = options checklist
+	exportOptionCursor    int
 	showSingleExportModal bool
 	singleExportPathInput textinput.Model
 	autoSnapshotChecked   bool
@@ -435,12 +438,12 @@ func NewModel(awsUseCase *usecase.AWSUseCase, configUseCase *usecase.ConfigUseCa
 	helpSearch.Width = 26
 
 	exportInput := textinput.New()
-	exportInput.Placeholder = usecase.DefaultSnapshotPath()
-	exportInput.Width = 50
+	exportInput.Placeholder = shortenHomePath(usecase.DefaultSnapshotPath())
+	exportInput.Width = 56
 
 	importInput := textinput.New()
-	importInput.Placeholder = usecase.DefaultSnapshotPath()
-	importInput.Width = 50
+	importInput.Placeholder = shortenHomePath(usecase.DefaultSnapshotPath())
+	importInput.Width = 56
 
 	singleExportInput := textinput.New()
 	singleExportInput.Placeholder = usecase.DefaultSnapshotPath()
@@ -519,6 +522,7 @@ func NewModel(awsUseCase *usecase.AWSUseCase, configUseCase *usecase.ConfigUseCa
 		helpSearchInput:        helpSearch,
 		exportPathInput:        exportInput,
 		importPathInput:        importInput,
+		exportOptions:          usecase.DefaultSnapshotExportOptions(),
 		singleExportPathInput:  singleExportInput,
 		settingsInputs:         settingsInputs,
 		settingsFocus:          focusSettingsFields,

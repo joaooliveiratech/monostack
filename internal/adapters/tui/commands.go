@@ -18,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/joaooliveiratech/monostack/internal/domain"
+	"github.com/joaooliveiratech/monostack/internal/usecase"
 )
 
 const transientMessageDuration = 3 * time.Second
@@ -1157,42 +1158,124 @@ func (m *Model) loadYamlScriptCmd(topicARN string) tea.Cmd {
 	}
 }
 
-func (m *Model) exportProfileCmd(rawPath string) tea.Cmd {
+func (m *Model) exportProfileCmd(rawPath string, opts usecase.SnapshotExportOptions) tea.Cmd {
+	snapUC := m.snapshotUseCase
+	expanded := expandPath(rawPath)
+	opName := "Exporting snapshot"
+	tracker := &progressTracker{
+		operation:     opName,
+		indeterminate: true,
+	}
+	m.progressTracker = tracker
+	m.showProgress = true
+	m.progress = newProgressBar(opName, m.width-4)
+	m.progress.indeterminate = true
+
 	return func() tea.Msg {
-		if m.snapshotUseCase == nil {
-			return errMsg{Error: fmt.Errorf("snapshot usecase is not configured")}
+		if snapUC == nil {
+			tracker.mu.Lock()
+			tracker.done = true
+			tracker.result = errMsg{Error: fmt.Errorf("snapshot usecase is not configured")}
+			tracker.mu.Unlock()
+			return progressDoneMsg{Operation: opName, Result: tracker.result}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+			defer cancel()
 
-		path, err := m.snapshotUseCase.Export(ctx, expandPath(rawPath))
-		if err != nil {
-			return errMsg{Error: err}
-		}
-		return profileExportedMsg{Path: path}
+			stats, err := snapUC.ExportWithOptions(ctx, expanded, opts, func(p usecase.SnapshotProgress) {
+				tracker.mu.Lock()
+				if p.Detail != "" {
+					tracker.operation = fmt.Sprintf("%s · %s", p.Stage, p.Detail)
+				} else if p.Stage != "" {
+					tracker.operation = p.Stage
+				}
+				if p.Total > 0 {
+					tracker.total = int64(p.Total)
+					tracker.current = int64(p.Completed)
+					tracker.indeterminate = false
+				} else {
+					tracker.total = 0
+					tracker.indeterminate = true
+				}
+				tracker.mu.Unlock()
+			})
+
+			tracker.mu.Lock()
+			tracker.done = true
+			if err != nil {
+				tracker.result = errMsg{Error: err}
+			} else {
+				tracker.result = profileExportedMsg{Path: stats.Path, Stats: stats}
+			}
+			tracker.mu.Unlock()
+		}()
+
+		return progressMsg{Operation: opName, Percent: 0, Indeterminate: true}
 	}
 }
 
 func (m *Model) importProfileCmd(rawPath string) tea.Cmd {
+	snapUC := m.snapshotUseCase
+	expanded := expandPath(rawPath)
+	opName := "Loading snapshot"
+	tracker := &progressTracker{
+		operation:     opName,
+		indeterminate: true,
+	}
+	m.progressTracker = tracker
+	m.showProgress = true
+	m.progress = newProgressBar(opName, m.width-4)
+	m.progress.indeterminate = true
+
 	return func() tea.Msg {
-		if m.snapshotUseCase == nil {
-			return errMsg{Error: fmt.Errorf("snapshot usecase is not configured")}
+		if snapUC == nil {
+			tracker.mu.Lock()
+			tracker.done = true
+			tracker.result = errMsg{Error: fmt.Errorf("snapshot usecase is not configured")}
+			tracker.mu.Unlock()
+			return progressDoneMsg{Operation: opName, Result: tracker.result}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+			defer cancel()
 
-		profile, err := m.snapshotUseCase.Import(ctx, expandPath(rawPath))
-		if err != nil {
-			return errMsg{Error: err}
-		}
+			profile, stats, err := snapUC.ImportWithProgress(ctx, expanded, func(p usecase.SnapshotProgress) {
+				tracker.mu.Lock()
+				if p.Detail != "" {
+					tracker.operation = fmt.Sprintf("%s · %s", p.Stage, p.Detail)
+				} else if p.Stage != "" {
+					tracker.operation = p.Stage
+				}
+				if p.Total > 0 {
+					tracker.total = int64(p.Total)
+					tracker.current = int64(p.Completed)
+					tracker.indeterminate = false
+				} else {
+					tracker.total = 0
+					tracker.indeterminate = true
+				}
+				tracker.mu.Unlock()
+			})
 
-		return profileImportedMsg{
-			Config:    profile.Config,
-			SubsCount: len(profile.Subscriptions),
-			Path:      expandPath(rawPath),
-		}
+			tracker.mu.Lock()
+			tracker.done = true
+			if err != nil {
+				tracker.result = errMsg{Error: err}
+			} else {
+				tracker.result = profileImportedMsg{
+					Config:    profile.Config,
+					SubsCount: len(profile.Subscriptions),
+					Path:      expanded,
+					Stats:     stats,
+				}
+			}
+			tracker.mu.Unlock()
+		}()
+
+		return progressMsg{Operation: opName, Percent: 0, Indeterminate: true}
 	}
 }
 

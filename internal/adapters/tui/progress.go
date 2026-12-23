@@ -12,19 +12,23 @@ import (
 )
 
 type progressBar struct {
-	label   string
-	percent float64
-	width   int
+	label         string
+	percent       float64
+	width         int
+	indeterminate bool
+	tick          int
 }
 
 type progressTracker struct {
-	mu        sync.Mutex
-	operation string
-	total     int64
-	current   int64
-	done      bool
-	result    tea.Msg
-	destPath  string
+	mu            sync.Mutex
+	operation     string
+	total         int64
+	current       int64
+	done          bool
+	result        tea.Msg
+	destPath      string
+	indeterminate bool
+	tick          int
 }
 
 func newProgressBar(label string, width int) progressBar {
@@ -39,10 +43,32 @@ func (p progressBar) view(tc ThemeColors) string {
 	if barWidth < 6 {
 		barWidth = 6
 	}
+	if barWidth > 32 {
+		barWidth = 32
+	}
+
+	if p.indeterminate {
+		seg := max(3, barWidth/4)
+		pos := p.tick % (barWidth + seg)
+		var bar strings.Builder
+		fillStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Cyan))
+		emptyStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(tc.Border))
+		for i := 0; i < barWidth; i++ {
+			if i >= pos-seg && i < pos {
+				bar.WriteString(fillStyle.Render("█"))
+			} else {
+				bar.WriteString(emptyStyle.Render("░"))
+			}
+		}
+		return fmt.Sprintf("%s [%s]  ...", p.label, bar.String())
+	}
 
 	filled := int(float64(barWidth) * p.percent / 100.0)
 	if filled > barWidth {
 		filled = barWidth
+	}
+	if filled < 0 {
+		filled = 0
 	}
 	empty := barWidth - filled
 
@@ -85,14 +111,22 @@ func (m *Model) progressTickCmd() tea.Cmd {
 			tracker.current = progressFileSize(tracker.destPath)
 		}
 
+		tracker.tick++
 		percent := float64(0)
+		indeterminate := tracker.indeterminate
 		if tracker.total > 0 {
+			indeterminate = false
 			percent = float64(tracker.current) / float64(tracker.total) * 100
 			if percent > 99 {
 				percent = 99
 			}
 		}
 
-		return progressMsg{Operation: tracker.operation, Percent: percent}
+		return progressMsg{
+			Operation:     tracker.operation,
+			Percent:       percent,
+			Indeterminate: indeterminate,
+			Tick:          tracker.tick,
+		}
 	})
 }

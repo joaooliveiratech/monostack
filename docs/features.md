@@ -70,11 +70,12 @@ Run entirely offline with simulated AWS responses. Useful for:
 
 ## Snapshot Export/Import
 
-Export your entire environment to a YAML file for later restoration:
-- Export includes S3 buckets (with full object contents), SQS queues (with attributes), SNS topics (with subscriptions), secrets metadata and values, and managed subscriptions
-- Import restores all resources to the configured AWS endpoint
-- Useful for recreating development environments after restarting LocalStack
-- **Security note:** Snapshots contain sensitive data including S3 object contents and secret values. Snapshots are stored with `0600` permissions. Credentials (access_key_id and secret_access_key) are stripped from snapshot exports. Treat snapshot YAML files as sensitive.
+Export your environment for fast local restoration in two modes:
+- **Structure only (`.yaml`, default)**: Saves S3 buckets, SQS queues + attributes, SNS topics + subscriptions, and Secrets in a lightweight YAML file (a few KB, restores in milliseconds)
+- **Full backup (`.tar.gz`)**: Saves structure plus all S3 object files as raw binary streams inside a compressed `.tar.gz` archive (no base64 bloat, no giant YAML parsing)
+- **No artificial file size limit**: Streaming buffered I/O with atomic writes and parallel workers across services
+- **Transparent import**: Automatically detects `.yaml`, `.yaml.gz`, and `.tar.gz` archives, previews file size and format before loading, and restores resources idempotently
+- **Security note:** Snapshots contain sensitive data including S3 object contents and secret values. Snapshots are stored with `0600` permissions. Credentials (access_key_id and secret_access_key) are stripped from snapshot exports. Treat snapshot files as sensitive.
 
 ## Command Log
 

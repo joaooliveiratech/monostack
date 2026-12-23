@@ -261,12 +261,12 @@ func (m *Model) renderToasts() string {
 			prefix = "ℹ "
 		}
 
-		maxMsgWidth := m.width - 12
-		if maxMsgWidth > 68 {
-			maxMsgWidth = 68
+		maxMsgWidth := m.width - 10
+		if maxMsgWidth > 96 {
+			maxMsgWidth = 96
 		}
-		if maxMsgWidth < 16 {
-			maxMsgWidth = 16
+		if maxMsgWidth < 20 {
+			maxMsgWidth = 20
 		}
 		msgText := truncateToWidth(toast.Message, maxMsgWidth)
 

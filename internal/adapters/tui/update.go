@@ -304,9 +304,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.setStatusMessage(fmt.Sprintf("Folder \"%s\" created successfully!", msg.Key))
 
 	case progressMsg:
-		m.progress = newProgressBar(msg.Operation, m.width-4)
+		barWidth := min(m.width-10, 72)
+		if barWidth < 24 {
+			barWidth = 24
+		}
+		m.progress = newProgressBar(msg.Operation, barWidth)
 		m.progress.percent = msg.Percent
-		if msg.Percent >= 100 {
+		m.progress.indeterminate = msg.Indeterminate
+		m.progress.tick = msg.Tick
+		if !msg.Indeterminate && msg.Percent >= 100 {
 			m.showProgress = false
 			m.progressTracker = nil
 			return m, nil
@@ -687,11 +693,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case profileExportedMsg:
 		m.loading = false
-		m.appendCommandLog("export snapshot", msg.Path, "snapshot exported", nil)
+		summary := formatSnapshotStatsSummary("Snapshot exported", msg.Path, msg.Stats)
+		m.appendCommandLog("export snapshot", msg.Path, summary, nil)
 		if m.config != nil {
 			m.config.SnapshotPath = msg.Path
 		}
-		return m, m.setStatusMessage(fmt.Sprintf("Snapshot exported to %s", msg.Path))
+		return m, m.setStatusMessage(summary)
 
 	case singleResourceExportedMsg:
 		m.loading = false
@@ -829,14 +836,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.loading = false
-		m.appendCommandLog("import snapshot", msg.Path, fmt.Sprintf("%d subscriptions restored", msg.SubsCount), nil)
+		summary := formatSnapshotStatsSummary("Snapshot loaded", msg.Path, msg.Stats)
+		m.appendCommandLog("import snapshot", msg.Path, summary, nil)
 		if len(m.topics) > 0 && m.selectedTopicIndex < len(m.topics) {
 			cmds = []tea.Cmd{m.loadYamlScriptCmd(m.topics[m.selectedTopicIndex].ARN)}
 		}
 		if reload := m.reloadTabCmd(); reload != nil {
 			cmds = append(cmds, reload)
 		}
-		return m, tea.Batch(append([]tea.Cmd{m.setStatusMessage(fmt.Sprintf("Snapshot loaded: %d subscriptions restored from %s", msg.SubsCount, msg.Path))}, cmds...)...)
+		return m, tea.Batch(append([]tea.Cmd{m.setStatusMessage(summary)}, cmds...)...)
 
 	case statusMsg:
 		m.loading = false
@@ -1980,19 +1988,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.exportPathInput.Blur()
 				m.exportPathInput.SetValue("")
 				return m, nil
+			case "tab", "shift+tab":
+				if m.exportModalFocus == 0 {
+					m.setExportMode(1)
+				} else {
+					m.setExportMode(0)
+				}
+				return m, nil
 			case "enter":
-				path := m.exportPathInput.Value()
+				path := strings.TrimSpace(m.exportPathInput.Value())
+				opts := m.exportOptions
 				m.showExportModal = false
 				m.exportPathInput.Blur()
 				m.exportPathInput.SetValue("")
 				if path != "" {
 					m.loading = true
-					return m, m.exportProfileCmd(path)
+					return m, m.exportProfileCmd(path, opts)
 				}
 				return m, nil
 			default:
 				var cmd tea.Cmd
 				m.exportPathInput, cmd = m.exportPathInput.Update(msg)
+				lower := strings.ToLower(strings.TrimSpace(m.exportPathInput.Value()))
+				if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+					m.exportModalFocus = 1
+					m.exportOptions = usecase.ArchiveSnapshotExportOptions()
+				} else if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
+					m.exportModalFocus = 0
+					m.exportOptions = usecase.StructureSnapshotExportOptions()
+				}
 				return m, cmd
 			}
 		}

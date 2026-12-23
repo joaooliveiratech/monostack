@@ -6,6 +6,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/joaooliveiratech/monostack/internal/domain"
+	"github.com/joaooliveiratech/monostack/internal/usecase"
 )
 
 type healthCheckMsg struct {
@@ -229,13 +230,15 @@ type yamlScriptSavedMsg struct {
 }
 
 type profileExportedMsg struct {
-	Path string
+	Path  string
+	Stats *usecase.SnapshotStats
 }
 
 type profileImportedMsg struct {
 	Config    *domain.AWSConfig
 	SubsCount int
 	Path      string
+	Stats     *usecase.SnapshotStats
 }
 
 type autoSnapshotRestoredMsg struct {
@@ -275,8 +278,10 @@ type autoRefreshTickMsg struct{}
 type serviceHealthRefreshTickMsg struct{}
 
 type progressMsg struct {
-	Operation string
-	Percent   float64
+	Operation     string
+	Percent       float64
+	Indeterminate bool
+	Tick          int
 }
 
 type progressDoneMsg struct {

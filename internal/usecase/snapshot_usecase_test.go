@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -12,23 +14,265 @@ import (
 	"github.com/joaooliveiratech/monostack/internal/domain"
 )
 
-func TestImportRejectsOversizedSnapshot(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "oversized.yaml")
-	file, err := os.Create(path)
+func TestImportAcceptsLargeSnapshotOver64MiB(t *testing.T) {
+	// Verify that snapshots larger than the old 64 MiB limit are streamed and accepted.
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "large-snapshot.yaml")
+
+	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Truncate(maxSnapshotImportBytes + 1); err != nil {
-		_ = file.Close()
+	headerBytes, err := yaml.Marshal(domain.AppProfile{
+		Version: 2,
+		Config: &domain.AWSConfig{
+			ServiceName: "MiniStack",
+			EndpointURL: "http://localhost:4566",
+			Region:      "us-east-1",
+		},
+	})
+	if err != nil {
+		_ = f.Close()
 		t.Fatal(err)
 	}
-	if err := file.Close(); err != nil {
+	if _, err := f.Write(headerBytes); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	// Pad with valid YAML comments so the file exceeds 65 MiB without huge YAML AST overhead.
+	commentLine := "# " + strings.Repeat("x", 1020) + "\n"
+	for i := 0; i < 66*1024; i++ {
+		if _, err := f.WriteString(commentLine); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	uc := NewSnapshotUseCase(nil, nil)
-	if _, err := uc.Import(context.Background(), path); err == nil || !strings.Contains(err.Error(), "too large") {
-		t.Fatalf("expected oversized snapshot error, got %v", err)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() <= 64*1024*1024 {
+		t.Fatalf("expected test file > 64 MiB, got %d", info.Size())
+	}
+
+	cfgStore := &mockConfigStore{
+		SaveFunc: func(c *domain.AWSConfig) error { return nil },
+	}
+	subStore := &mockSubscriptionStore{}
+	cfgUC := NewConfigUseCaseWithSubscriptions(cfgStore, subStore)
+	awsUC := NewAWSUseCase(&mockS3Manager{}, &mockSQSManager{}, &mockSNSManager{}, &mockSecretsManager{})
+	uc := NewSnapshotUseCase(awsUC, cfgUC)
+
+	profile, stats, err := uc.ImportWithProgress(context.Background(), path, nil)
+	if err != nil {
+		t.Fatalf("expected large snapshot to import without size limit error, got: %v", err)
+	}
+	if profile == nil || profile.Config == nil || profile.Config.ServiceName != "MiniStack" {
+		t.Fatalf("unexpected imported profile: %#v", profile)
+	}
+	if stats == nil || stats.Bytes != info.Size() {
+		t.Fatalf("expected stats.Bytes=%d, got %#v", info.Size(), stats)
+	}
+}
+
+func TestSnapshotUseCase_ExportAndImportGzipCompressed(t *testing.T) {
+	tmpDir := t.TempDir()
+	gzPath := filepath.Join(tmpDir, "backup.yaml.gz")
+
+	cfg := &domain.AWSConfig{
+		ServiceName: "MiniStack",
+		EndpointURL: "http://localhost:4566",
+		Region:      "us-east-1",
+	}
+	cfgStore := &mockConfigStore{
+		LoadFunc: func() (*domain.AWSConfig, error) { return cfg, nil },
+		SaveFunc: func(c *domain.AWSConfig) error { return nil },
+	}
+	subStore := &mockSubscriptionStore{}
+
+	var (
+		uploadMu     sync.Mutex
+		uploadedKeys []string
+	)
+	s3 := &mockS3Manager{
+		ListBucketsFunc: func(ctx context.Context, cfg *domain.AWSConfig) ([]domain.S3Bucket, error) {
+			return []domain.S3Bucket{{Name: "media"}}, nil
+		},
+		ListObjectsFunc: func(ctx context.Context, cfg *domain.AWSConfig, bucket, prefix string) ([]domain.S3Object, error) {
+			return []domain.S3Object{
+				{Key: "a.txt", Size: 5},
+				{Key: "b.txt", Size: 5},
+			}, nil
+		},
+		DownloadObjectFunc: func(ctx context.Context, cfg *domain.AWSConfig, bucket, key, destPath string) error {
+			return os.WriteFile(destPath, []byte("hello"), 0o600)
+		},
+		UploadObjectFunc: func(ctx context.Context, cfg *domain.AWSConfig, bucket, key, filePath string) error {
+			uploadMu.Lock()
+			uploadedKeys = append(uploadedKeys, key)
+			uploadMu.Unlock()
+			return nil
+		},
+	}
+
+	awsUC := NewAWSUseCase(s3, &mockSQSManager{}, &mockSNSManager{}, &mockSecretsManager{})
+	cfgUC := NewConfigUseCaseWithSubscriptions(cfgStore, subStore)
+	uc := NewSnapshotUseCase(awsUC, cfgUC)
+
+	opts := DefaultSnapshotExportOptions()
+	opts.Compress = true
+	var progressEvents atomic.Int64
+	stats, err := uc.ExportWithOptions(context.Background(), gzPath, opts, func(p SnapshotProgress) {
+		progressEvents.Add(1)
+	})
+	if err != nil {
+		t.Fatalf("compressed export failed: %v", err)
+	}
+	if !stats.Compressed || stats.Buckets != 1 || stats.Objects != 2 {
+		t.Fatalf("unexpected export stats: %#v", stats)
+	}
+	if progressEvents.Load() == 0 {
+		t.Fatal("expected progress callbacks during export")
+	}
+
+	fileInfo := InspectSnapshotFile(gzPath)
+	if !fileInfo.Exists || !fileInfo.Compressed || fileInfo.Size == 0 {
+		t.Fatalf("expected InspectSnapshotFile to detect gzip file, got %#v", fileInfo)
+	}
+
+	// Import should auto-detect gzip and restore both objects.
+	imported, importStats, err := uc.ImportWithProgress(context.Background(), gzPath, nil)
+	if err != nil {
+		t.Fatalf("compressed import failed: %v", err)
+	}
+	if imported == nil || !importStats.Compressed || importStats.Objects != 2 {
+		t.Fatalf("unexpected import result: %#v %#v", imported, importStats)
+	}
+	if len(uploadedKeys) != 2 {
+		t.Fatalf("expected 2 uploaded objects, got %d", len(uploadedKeys))
+	}
+}
+
+func TestSnapshotUseCase_ExportOptionsSelective(t *testing.T) {
+	tmpDir := t.TempDir()
+	outPath := filepath.Join(tmpDir, "structure-only.yaml")
+
+	cfg := &domain.AWSConfig{
+		ServiceName: "MiniStack",
+		EndpointURL: "http://localhost:4566",
+		Region:      "us-east-1",
+	}
+	cfgStore := &mockConfigStore{
+		LoadFunc: func() (*domain.AWSConfig, error) { return cfg, nil },
+	}
+	downloadCalled := false
+	s3 := &mockS3Manager{
+		ListBucketsFunc: func(ctx context.Context, cfg *domain.AWSConfig) ([]domain.S3Bucket, error) {
+			return []domain.S3Bucket{{Name: "bucket-only"}}, nil
+		},
+		DownloadObjectFunc: func(ctx context.Context, cfg *domain.AWSConfig, bucket, key, destPath string) error {
+			downloadCalled = true
+			return nil
+		},
+	}
+
+	awsUC := NewAWSUseCase(s3, &mockSQSManager{}, &mockSNSManager{}, &mockSecretsManager{})
+	cfgUC := NewConfigUseCaseWithSubscriptions(cfgStore, &mockSubscriptionStore{})
+	uc := NewSnapshotUseCase(awsUC, cfgUC)
+
+	opts := SnapshotExportOptions{
+		IncludeS3:        true,
+		IncludeS3Content: false,
+		IncludeSQS:       false,
+		IncludeSNS:       false,
+		IncludeSecrets:   false,
+	}
+	stats, err := uc.ExportWithOptions(context.Background(), outPath, opts, nil)
+	if err != nil {
+		t.Fatalf("selective export failed: %v", err)
+	}
+	if downloadCalled {
+		t.Fatal("expected S3 object downloads to be skipped when IncludeS3Content=false")
+	}
+	if stats.Buckets != 1 || stats.Objects != 0 {
+		t.Fatalf("expected 1 bucket and 0 objects, got %#v", stats)
+	}
+}
+
+func TestSnapshotUseCase_ExportAndImportTarGzArchive(t *testing.T) {
+	tmpDir := t.TempDir()
+	arcPath := filepath.Join(tmpDir, "backup.tar.gz")
+
+	cfg := &domain.AWSConfig{
+		ServiceName: "MiniStack",
+		EndpointURL: "http://localhost:4566",
+		Region:      "us-east-1",
+	}
+	cfgStore := &mockConfigStore{
+		LoadFunc: func() (*domain.AWSConfig, error) { return cfg, nil },
+		SaveFunc: func(c *domain.AWSConfig) error { return nil },
+	}
+	subStore := &mockSubscriptionStore{}
+
+	var (
+		uploadMu     sync.Mutex
+		uploadedData = map[string]string{}
+	)
+	s3 := &mockS3Manager{
+		ListBucketsFunc: func(ctx context.Context, cfg *domain.AWSConfig) ([]domain.S3Bucket, error) {
+			return []domain.S3Bucket{{Name: "media"}}, nil
+		},
+		ListObjectsFunc: func(ctx context.Context, cfg *domain.AWSConfig, bucket, prefix string) ([]domain.S3Object, error) {
+			return []domain.S3Object{
+				{Key: "docs/a.txt", Size: 5},
+				{Key: "docs/b.txt", Size: 5},
+			}, nil
+		},
+		DownloadObjectFunc: func(ctx context.Context, cfg *domain.AWSConfig, bucket, key, destPath string) error {
+			return os.WriteFile(destPath, []byte("body:"+key), 0o600)
+		},
+		UploadObjectFunc: func(ctx context.Context, cfg *domain.AWSConfig, bucket, key, filePath string) error {
+			raw, err := os.ReadFile(filePath)
+			if err != nil {
+				return err
+			}
+			uploadMu.Lock()
+			uploadedData[bucket+"/"+key] = string(raw)
+			uploadMu.Unlock()
+			return nil
+		},
+	}
+
+	awsUC := NewAWSUseCase(s3, &mockSQSManager{}, &mockSNSManager{}, &mockSecretsManager{})
+	cfgUC := NewConfigUseCaseWithSubscriptions(cfgStore, subStore)
+	uc := NewSnapshotUseCase(awsUC, cfgUC)
+
+	stats, err := uc.ExportWithOptions(context.Background(), arcPath, ArchiveSnapshotExportOptions(), nil)
+	if err != nil {
+		t.Fatalf("tar.gz archive export failed: %v", err)
+	}
+	if !stats.Compressed || stats.Buckets != 1 || stats.Objects != 2 {
+		t.Fatalf("unexpected archive export stats: %#v", stats)
+	}
+
+	info := InspectSnapshotFile(arcPath)
+	if !info.Exists || !info.Archive || info.Format != "tar.gz" {
+		t.Fatalf("expected InspectSnapshotFile to detect tar.gz archive, got %#v", info)
+	}
+
+	imported, importStats, err := uc.ImportWithProgress(context.Background(), arcPath, nil)
+	if err != nil {
+		t.Fatalf("tar.gz archive import failed: %v", err)
+	}
+	if imported == nil || !importStats.Compressed || importStats.Objects != 2 {
+		t.Fatalf("unexpected archive import result: %#v %#v", imported, importStats)
+	}
+	if uploadedData["media/docs/a.txt"] != "body:docs/a.txt" || uploadedData["media/docs/b.txt"] != "body:docs/b.txt" {
+		t.Fatalf("expected raw S3 blobs restored from tar.gz archive, got %#v", uploadedData)
 	}
 }
 
