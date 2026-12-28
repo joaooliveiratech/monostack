@@ -1,0 +1,56 @@
+[package]
+name = "monostack"
+version = "0.2.0"
+edition = "2024"
+authors = ["João Oliveira"]
+description = "Multi-service AWS dashboard TUI for S3, SQS, SNS, Secrets Manager, CloudWatch Logs, and EventBridge."
+license = "MIT"
+repository = "https://github.com/joaooliveiratech/monostack"
+keywords = ["aws", "localstack", "tui", "s3", "ratatui"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "monostack"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+anyhow = "1.0"
+arboard = "3.4"
+async-trait = "0.1"
+aws-config = { version = "1.5", features = ["behavior-version-latest"] }
+aws-credential-types = "1.2"
+aws-sdk-cloudwatchlogs = "1.72"
+aws-sdk-eventbridge = "1.67"
+aws-sdk-s3 = "1.78"
+aws-sdk-secretsmanager = "1.65"
+aws-sdk-sns = "1.65"
+aws-sdk-sqs = "1.64"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.5", features = ["derive"] }
+crossterm = { version = "0.28", features = ["event-stream"] }
+dirs = "6.0"
+flate2 = "1.0"
+futures = "0.3"
+rand = "0.8"
+ratatui = "0.29"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+sha2 = "0.10"
+tar = "0.4"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+unicode-width = "0.2"
+url = "2.5"
+
+[dev-dependencies]
+tempfile = "3.15"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

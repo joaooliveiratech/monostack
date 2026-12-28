@@ -9,11 +9,11 @@
 
 **Multi-service AWS dashboard for your terminal.** A TUI tool that connects to AWS (or LocalStack) and gives you a panoramic view of S3 buckets, SQS queues, SNS topics, and Secrets Manager — with one-key actions for common workflows and confirmation guards for every mutating command.
 
-Current release: [0.1.6](https://github.com/joaooliveiratech/monostack)
+Current release: [0.2.0](https://github.com/joaooliveiratech/monostack)
 
 ![MonoStack Demo](img/demo.gif)
 
-Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea), [Lip Gloss](https://github.com/charmbracelet/lipgloss), and [Bubbles](https://github.com/charmbracelet/bubbles).
+Built in Rust with [Ratatui](https://ratatui.rs), [Tokio](https://tokio.rs), and the official [AWS SDK for Rust](https://github.com/awslabs/aws-sdk-rust).
 
 ---
 
@@ -101,13 +101,13 @@ tar -xzf monostack_Linux_x86_64.tar.gz
 sudo mv monostack /usr/local/bin/
 ```
 
-### Option 3 — Install with `go install`
+### Option 3 — Install with `cargo install`
 
 ```bash
-go install github.com/joaooliveiratech/monostack/cmd/monostack@latest
+cargo install --path .
 ```
 
-> Requires Go 1.26.0 or later.
+> Requires Rust 1.85+ (edition 2024).
 
 ### Option 4 — Build locally and keep it on your PATH
 
@@ -117,7 +117,7 @@ cd monostack
 make install-local
 ```
 
-This builds the current checkout into `~/bin/monostack`. Add `export PATH="$HOME/bin:$PATH"` once if needed, then rerun `make install-local` whenever you pull updates.
+This compiles an optimized release binary (LTO + stripped) and installs it into `~/.local/bin/monostack` and `~/.cargo/bin/monostack`.
 
 ---
 
@@ -266,17 +266,19 @@ The project follows **Clean Architecture** principles, keeping business logic de
 
 ```
 monostack/
-├── cmd/monostack/      # Entry point
-├── internal/
-│   ├── domain/         # Core entities: S3, SQS, SNS, Secrets, Config interfaces
-│   ├── usecase/        # Business logic: AWS operations orchestrator
-│   ├── adapters/
-│   │   ├── aws/        # AWS SDK v2 providers (S3, SQS, SNS, Secrets Manager)
-│   │   └── tui/        # Bubble Tea UI: model, update, view, keys
-│   ├── pkg/
-│   │   ├── config/     # File-based config and subscription storage
-│   │   └── ui/         # Shared legacy color constants
-└── .goreleaser.yaml    # Multi-platform release config
+├── Cargo.toml
+├── Makefile
+├── src/
+│   ├── main.rs              # CLI entry point (clap + tokio)
+│   ├── lib.rs               # Library exports
+│   ├── domain/              # Core entities, ports (async traits), and typed errors
+│   ├── infra/               # AES-256-GCM encryption & exponential-backoff retry
+│   ├── usecase/             # Business logic: AWS, Config, and Snapshot orchestrators
+│   └── adapters/
+│       ├── aws/             # AWS SDK for Rust adapters (S3, SQS, SNS, Secrets, CW, EB)
+│       ├── config/          # Atomic 0600 JSON config & subscription stores
+│       └── tui/             # Async Ratatui UI: state, theme, event, update, view
+└── tests/                   # Integration tests (use cases, snapshots, TUI state)
 ```
 
 **Security note:** Configuration files are stored with `0600` permissions, no hardcoded credentials in source code, AWS credentials follow the standard SDK credential chain, and all external calls have timeouts (8-15s).

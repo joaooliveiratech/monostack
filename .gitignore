@@ -1,17 +1,12 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
 # Binaries
 /monostack
-*.test
-
-# GoReleaser output
-dist/
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
 
 # Dependencies
-vendor/
 .env*
 
 # IDEs
@@ -32,6 +27,7 @@ tmp/
 coverage.out
 coverage.html
 *.prof
+*.profraw
 
 # Logs
 *.log
@@ -41,6 +37,7 @@ coverage.html
 *snapshot*.yaml
 *snapshot*.yml
 *snapshot*.json
+*snapshot*.tar.gz
 config.json
 subscriptions.json
 

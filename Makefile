@@ -1,29 +1,31 @@
 BINARY := monostack
-CMD := ./cmd/monostack
-LOCAL_BIN ?= $(HOME)/bin
-GO ?= go
+INSTALL_DIR := $(HOME)/.local/bin
 
-GOFLAGS ?= -buildvcs=false
+.PHONY: all build release install-local test lint fmt fmt-check clean
 
-.PHONY: build install-local clean test test-cover lint
+all: build
 
 build:
-	$(GO) build $(GOFLAGS) -o $(BINARY) $(CMD)
+	cargo build --release
 
-install-local:
-	mkdir -p $(LOCAL_BIN)
-	rm -f $(LOCAL_BIN)/$(BINARY)
-	$(GO) build $(GOFLAGS) -o $(LOCAL_BIN)/$(BINARY) $(CMD)
+release: build
 
-clean:
-	rm -f $(BINARY)
+install-local: build
+	rm -f $(INSTALL_DIR)/$(BINARY) $(HOME)/.cargo/bin/$(BINARY) $(HOME)/bin/$(BINARY) $(HOME)/go/bin/$(BINARY)
+	mkdir -p $(INSTALL_DIR)
+	cp target/release/$(BINARY) $(INSTALL_DIR)/$(BINARY)
 
 test:
-	$(GO) test ./...
-
-test-cover:
-	$(GO) test -coverprofile=coverage.out ./...
-	$(GO) tool cover -html=coverage.out -o coverage.html
+	cargo test
 
 lint:
-	golangci-lint run ./...
+	cargo clippy --all-targets -- -D warnings
+
+fmt:
+	cargo fmt --all
+
+fmt-check:
+	cargo fmt --all -- --check
+
+clean:
+	cargo clean
